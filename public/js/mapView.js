@@ -10,6 +10,7 @@
      reports    jams and floods reported by drivers
      lights     traffic-light junctions (nearby view) and faulty lights (always)
      routes     the route choices (chosen one in colour, others grey; 🚦 dots on the chosen one)
+     countdowns red/amber/green bubbles with seconds left on (simulated) traffic lights
      trip       the A and B pins (draggable)
      area       the dashed circle of the "Nearby only" traffic view
    This file only draws. It never decides anything: main.js tells it what to show.
@@ -38,6 +39,7 @@ export function createMapView(elementId, { onMapClick, onUserMove }) {
     reports: L.layerGroup().addTo(map),
     lights: L.layerGroup().addTo(map),
     routes: L.layerGroup().addTo(map),
+    countdowns: L.layerGroup().addTo(map),
     trip: L.layerGroup().addTo(map),
     area: L.layerGroup().addTo(map),
   };
@@ -52,6 +54,7 @@ export function createMapView(elementId, { onMapClick, onUserMove }) {
   const lightDot = { renderer: canvas, radius: 4, color: '#1b1f24', weight: 1.5, fillColor: '#f2c94c', fillOpacity: 1 };
 
   let car = null;
+  const countdowns = new Map(); // traffic-light key → its countdown bubble
   const toLatLngs = coords => coords.map(([lon, lat]) => [lat, lon]);
 
   return {
@@ -92,15 +95,45 @@ export function createMapView(elementId, { onMapClick, onUserMove }) {
       }
     },
 
-    /** Draws driver reports (jam / flood). */
+    /** Draws driver reports (jam / flood / road closure). */
     drawReports(reports) {
       layers.reports.clearLayers();
+      const look = {
+        jam: { icon: '🚗', label: 'Reported jam', radius: 80 },
+        flood: { icon: '🌊', label: 'Reported flood', radius: 120 },
+        closure: { icon: '⛔', label: 'Reported road closure', radius: 40 },
+      };
       for (const r of reports) {
-        const isFlood = r.kind === 'flood';
-        L.circle([r.lat, r.lon], { radius: isFlood ? 120 : 80, color: cssVar('--warn'), weight: 1, fillOpacity: 0.15 }).addTo(layers.reports);
-        L.marker([r.lat, r.lon], { icon: emojiIcon(isFlood ? '🌊' : '🚗') })
-          .bindPopup(`${isFlood ? 'Reported flood' : 'Reported jam'}<br><small>${new Date(r.createdAt).toLocaleTimeString()}</small>`)
+        const k = look[r.kind] || look.jam;
+        L.circle([r.lat, r.lon], { radius: k.radius, color: cssVar('--warn'), weight: 1, fillOpacity: 0.15 }).addTo(layers.reports);
+        L.marker([r.lat, r.lon], { icon: emojiIcon(k.icon) })
+          .bindPopup(`${k.label}<br><small>${new Date(r.createdAt).toLocaleTimeString()}</small>`)
           .addTo(layers.reports);
+      }
+    },
+
+    /**
+     * Shows countdown bubbles on traffic lights: items = [{ key, lat, lon, color, seconds, current }].
+     * Bubbles are reused between updates (only their text/colour changes), so they don't flicker.
+     */
+    showLightCountdowns(items) {
+      const keep = new Set();
+      for (const it of items) {
+        keep.add(it.key);
+        const size = it.current ? 36 : 24;
+        const html = `<div class="cd ${it.color}${it.current ? ' current' : ''}">${it.seconds}</div>`;
+        const icon = () => L.divIcon({ className: '', html, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+        let marker = countdowns.get(it.key);
+        if (!marker) {
+          marker = L.marker([it.lat, it.lon], { icon: icon(), interactive: false, zIndexOffset: it.current ? 950 : 900 }).addTo(layers.countdowns);
+          countdowns.set(it.key, marker);
+        } else if (marker.options.icon.options.html !== html) {
+          marker.setIcon(icon());
+          marker.setZIndexOffset(it.current ? 950 : 900);
+        }
+      }
+      for (const [key, marker] of countdowns) {
+        if (!keep.has(key)) { layers.countdowns.removeLayer(marker); countdowns.delete(key); }
       }
     },
 
@@ -159,7 +192,7 @@ export function createMapView(elementId, { onMapClick, onUserMove }) {
       for (const s of r.signals || []) {
         if (s.segIndex < fromSegment) continue;
         L.circleMarker([s.lat, s.lon], { ...lightDot, radius: 5 })
-          .bindTooltip(s.waitS ? `🚦 Traffic lights: about ${s.waitS} s expected wait` : '🚦 Traffic lights (waiting time already in the live speed)')
+          .bindTooltip(`🚦 Traffic lights (simulated): ${s.plan.cycleS} s round, ${s.plan.greenS} s green for you, about ${Math.round(s.expectedWaitS)} s average wait`)
           .addTo(layers.routes);
       }
       if (fit) map.fitBounds(L.latLngBounds(toLatLngs(r.coords)), { padding: [40, 40] });

@@ -26,6 +26,7 @@ import { SETTINGS } from '../core/settings.js';
 import { buildSpeedIndex } from '../core/speedIndex.js';
 import { buildLinkGrid } from '../core/linkGrid.js';
 import { groupIntoJunctions, buildJunctionIndex } from '../core/junctions.js';
+import { signalPlan } from '../core/signalPlan.js';
 import { distanceM } from '../core/geo.js';
 import { createCache } from '../lib/cache.js';
 
@@ -48,7 +49,8 @@ export function createTrafficService({ getSource }) {
     // The map of all traffic lights changes rarely: download once a day, group heads into junctions.
     signals: createCache(minutes(SETTINGS.refreshMinutes.trafficLightMap), async () => {
       const heads = await source.signalHeads();
-      const junctions = groupIntoJunctions(heads);
+      // Group heads into junctions and give each one its simulated timetable.
+      const junctions = groupIntoJunctions(heads).map(j => ({ ...j, plan: signalPlan(j) }));
       return { headCount: heads.length, junctions, index: buildJunctionIndex(junctions) };
     }),
   };

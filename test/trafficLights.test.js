@@ -60,19 +60,32 @@ const WEST = [1.30, 103.80], EAST = [1.30, 103.81];
 const route = makeRoute([WEST, EAST], 50);
 const junctions = buildJunctionIndex([{ lat: 1.30005, lon: 103.805, heads: 8 }]);
 
-test('a light on a road WITHOUT live LTA speed adds the expected wait, and the car stops there', () => {
+test('a light on a road WITHOUT live LTA speed: planning adds its average wait; driving times leave it out', () => {
   const s = scoreRoute(route, { speedIndex: buildSpeedIndex([]), junctions, hazards: [] });
+  const light = s.signals[0];
   assert.equal(s.summary.signalCount, 1);
-  assert.equal(s.summary.signalWaitS, 20);
-  assert.equal(s.summary.totalS, s.summary.withTrafficS + 20);
-  assert.equal(s.segWaits.reduce((a, b) => a + b, 0), 20, 'the wait sits on one piece, so the simulated car stops there');
+  assert.ok(light.expectedWaitS > 10 && light.expectedWaitS < 30, `average wait ${light.expectedWaitS}`);
+  assert.equal(s.summary.signalWaitS, light.expectedWaitS);
+  assert.equal(s.summary.totalS, s.summary.withTrafficS + light.expectedWaitS);
+  // The simulated car decides its own stop (red or green), so driving times contain no waiting.
+  assert.ok(Math.abs(s.segTimes.reduce((a, b) => a + b, 0) - s.summary.withTrafficS) < 1e-6);
+  // Eastbound traffic is the east-west direction group; the stop line is ~12 m before the junction.
+  assert.equal(light.axis, 1);
+  const stopFromStart = s.dist.slice(0, light.segIndex).reduce((a, b) => a + b, 0) + light.alongM;
+  const junctionFromStart = 1112.9 / 2; // the junction is halfway along the 1.11 km road
+  assert.ok(Math.abs(junctionFromStart - stopFromStart - 12) < 3, `stop line ${stopFromStart.toFixed(1)} m`);
 });
 
-test('a light on a road WITH live LTA speed is counted but adds no extra wait (no double counting)', () => {
-  const index = buildSpeedIndex([makeLink({ from: WEST, to: EAST, band: 4, category: 2 })]);
+test('a light on a road WITH live LTA speed: no extra planned wait, and its average is taken out of the driving time', () => {
+  const index = buildSpeedIndex([makeLink({ from: WEST, to: EAST, band: 2, category: 2 })]); // slow: 10-19 km/h
   const s = scoreRoute(route, { speedIndex: index, junctions, hazards: [] });
   assert.equal(s.summary.signalCount, 1);
   assert.equal(s.summary.signalWaitS, 0);
+  assert.equal(s.summary.totalS, s.summary.withTrafficS); // the plan trusts LTA's measured speed
+  const driving = s.segTimes.reduce((a, b) => a + b, 0);
+  const credit = s.summary.withTrafficS - driving;
+  assert.ok(Math.abs(credit - s.signals[0].expectedWaitS) < 1e-6, `credit ${credit} vs wait ${s.signals[0].expectedWaitS}`);
+  s.segTimes.forEach((t, i) => assert.ok(t >= s.dur[i] - 1e-9, 'never faster than normal traffic'));
 });
 
 test('expressways have no traffic lights (a junction under a flyover is ignored)', () => {

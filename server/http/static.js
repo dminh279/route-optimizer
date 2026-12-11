@@ -2,8 +2,9 @@
    FILE: server/http/static.js              LAYER: HTTP
 
    IN PLAIN ENGLISH
-   Sends the web page's files (HTML, CSS, JavaScript) from the public/ folder
-   to the browser. It refuses any path that tries to reach outside public/
+   Sends the web page's files (HTML, CSS, JavaScript) to the browser: from
+   public/, and from shared/ (code used by both browser and server) at
+   /shared/... It refuses any path that tries to reach outside those folders
    (so nobody can request, say, your .env file).
    ============================================================================ */
 

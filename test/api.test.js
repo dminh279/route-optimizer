@@ -68,8 +68,10 @@ test('routes count the traffic lights they pass and pass faulty lights as hazard
   const { routes } = await (await post('/api/routes', { from, to })).json();
   const r = routes[0];
   assert.equal(r.summary.signalCount, 1);
-  assert.equal(r.summary.signalWaitS, 20);
-  assert.equal(r.segWaits.reduce((a, b) => a + b, 0), 20);
+  const light = r.signals[0];
+  assert.equal(light.plan.axes, 1, '3 signal heads = a pedestrian crossing');
+  assert.equal(r.summary.signalWaitS, Math.round(light.expectedWaitS));
+  for (const field of ['cycleS', 'greenS', 'amberS', 'offsetS']) assert.ok(Number.isFinite(light.plan[field]), field);
   assert.ok(r.hits.some(h => h.label === 'Traffic light blackout'));
   const s = await (await fetch(`${base}/api/status`)).json();
   assert.equal(s.counts.trafficLightHeads, 3);

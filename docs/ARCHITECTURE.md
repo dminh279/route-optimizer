@@ -9,8 +9,10 @@
 ```
  ┌──────────────────────── BROWSER  (public/) ─────────────────────────┐
  │  SCREEN: map + sidebar + pretend drive                              │
- │  main.js ─ mapView.js ─ panel.js ─ drive.js ─ api.js                │
+ │  main.js ─ mapView.js ─ panel.js ─ drive.js ─ motion.js ─ api.js    │
  └───────────────────────────────▲──────────┬──────────────────────────┘
+              SHARED (shared/): signalTiming.js, the traffic-light rules
+              used by BOTH the browser (countdowns, car) and the server (route timing)
                                  │  JSON    │  /api/routes, /api/reroute, ...
  ┌───────────────────────── SERVER  (server/) ─────────────────────────┐
  │  HTTP       the front door       app.js, http/api.js                │
@@ -42,6 +44,7 @@ Think of a restaurant:
 | **HTTP** | `server/app.js`, `server/http/` | Turns web requests into calls and replies, checks input | Stays thin: check input → call Brain/Services → shape the reply |
 | **Services** | `server/services/` | Keeps traffic fresh, stores reports, handles the key | The only place that holds state (memory, `.env`) |
 | **Brain** | `server/core/` | Scores routes, picks the best, decides when to reroute | **Pure**: no internet, no files, no clock. Everything comes in as arguments. |
+| **Shared** | `shared/` | Rules both sides must agree on (today: when a simulated light is red/green) | Pure, **no imports at all**, so it runs unchanged in Node and the browser (served at `/shared/…`) |
 | **Adapters** | `server/adapters/` | Talks to DataMall and OSRM, converts their formats | The **only** place that knows an outside service's format |
 | **Setup** | `server/index.js`, `server/config.js` | Builds the real parts and plugs them together | The only place that chooses real services vs fakes |
 
@@ -52,7 +55,7 @@ Think of a restaurant:
 1. **The browser only talks to our server.** It never calls DataMall or OSRM directly. This keeps the key private, and lets a future phone app reuse the same server.
 2. **Outside services live in `adapters/` only.** An adapter converts the outside format into our own shapes (section 4), so nothing else ever sees LTA or OSRM field names.
 3. **The Brain is pure.** Files in `core/` never fetch, read files or check the time. They get what they need as arguments, which is what makes them easy to test.
-4. **All tunable numbers live in `core/settings.js`.** No magic numbers elsewhere.
+4. **All tunable numbers live in `core/settings.js`.** No magic numbers elsewhere. (Browser-only display knobs, like the drive's recheck timing, sit at the top of their own file.)
 5. **Parts are passed in, not created inside** ("dependency injection"). `index.js` passes the real parts; tests pass fakes.
 6. **Every behaviour gets a test in `test/`.** `npm test` must pass before a change is done.
 7. **Every file starts with an "IN PLAIN ENGLISH" header**, and long blocks get a short comment saying what they do and why.
@@ -76,7 +79,8 @@ Everything passed between layers uses these simple objects:
 | **Junction** | `lat, lon, heads` (signal heads grouped within 40 m) | `core/junctions.js` |
 | **Place** | `name, address, lat, lon` | `adapters/nominatim.js` |
 | **Route** | `coords [[lon,lat]…], dist [m per piece], dur [s per piece]` | `adapters/osrm.js` |
-| **ScoredRoute** | Route + `segTimes, segWaits, segBands, signals, hits, summary {lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS}` | `core/scoring.js` |
+| **ScoredRoute** | Route + `segTimes` (driving only, no light stops), `segBands, signals [{segIndex, alongM, axis, plan, expectedWaitS, liveSpeed, …}], hits, summary {lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS}` | `core/scoring.js` |
+| **SignalPlan** | `cycleS, greenS, amberS, offsetS, axes` (a simulated light timetable) | `core/signalPlan.js` |
 
 ---
 
@@ -104,13 +108,29 @@ Everything passed between layers uses these simple objects:
 
 ### Traffic lights
 - **Where they come from:** once a day, `datamall.js` downloads LTA's *TrafficLight* map layer. It asks DataMall for a 15-minute download link, fetches a ~1.6 MB zip, reads the shapefile with `lib/zip.js` + `lib/shapefile.js`, and converts SVY21 to lat/lon with `core/svy21.js`. That gives **45,093 signal heads**, which `core/junctions.js` groups into **~4,000 junctions**.
-- **In route timing (`core/scoring.js`):** a junction counts if the route passes within 25 m, except on expressways (no lights there, and it avoids flyovers over junctions). Where the road has **no** live LTA speed, an expected **20 s wait** is added (Webster's average delay for a ~120 s cycle with ~40% green). Where it **has** live speed, the wait is already in the measured speed, so nothing is added: no double counting.
+- **Simulated phases.** LTA publishes **no live signal timings**, and Singapore's lights adapt to traffic (LTA's GLIDE system), so nobody outside LTA knows the real countdown. Each junction therefore gets a **simulated timetable** (`core/signalPlan.js`):
+  - The timetable is "random but fixed": worked out from the junction's position, so it's the same every time, for everyone.
+  - Round length depends on size: pedestrian crossings 60–90 s with cars green ~65% of the time; crossroads 90–120 s; big junctions 120–150 s.
+  - Each crossroads direction gets 35–45% green. North–south and east–west alternate, with amber and all-red between them.
+- **Shared rules (`shared/signalTiming.js`).** "Is this light red or green at time *t*, and for how long?" is one small pure file, used by both the server and the browser.
+- **In route planning (`core/scoring.js`):**
+  - Each junction within 25 m of the route gets a stop line (12 m before it) and the direction group you approach from. Expressways are skipped, since they have no lights; this also ignores junctions under flyovers.
+  - The plan adds each light's **average** wait (R²/2C, which is ≈20 s at a normal crossroads), but only where the road has **no** live LTA speed. Live speed already includes waiting.
+- **In the simulated drive (`public/js/motion.js`):**
+  - The car drives up to each stop line and looks at the light. **Green → it drives through. Red or amber → it stops and waits until green.**
+  - LTA's live speed on roads with lights already includes the *average* wait, so the server removes that average from the 300 m before each such light. The car then adds its own real stop.
+  - The result: on average, the drive takes as long as the plan says.
+- **Countdowns.** A coloured bubble with the seconds left sits on the current light (or every light on the route; see **⚙ Settings**), and a big panel in the map's corner shows the current light. They run on the car's clock: at 30× playback they count 30× faster, and when not driving they count in real time.
 - **Faulty lights** (live, every 2 min) become hazards: a blackout costs 3 min, flashing yellow 2 min.
 - **On the map:** junction dots in the nearby view, 🚦 dots along the chosen route, and framed 🚦 icons for faulty lights everywhere.
-- **Not available from LTA:** live signal timing (when a light turns green). The 20 s is an average, not a prediction.
+
+### Simulating a breakdown or closure
+- While driving, **⛔ Close the road ahead** puts a road-closure report on your route about 1.5 km in front of the car and asks the server to recheck straight away. A closure costs 60 min, so any way around wins.
+- **⛔ Closure** in the report card places one anywhere by hand.
+- Closures are ordinary driver reports: shared, they expire after 1 h, and **Clear reports** removes them.
 
 ### Rerouting while driving
-1. `public/js/drive.js` moves the car along the route at the chosen playback speed (1×–120×, changeable while driving), stopping for the expected wait at traffic lights. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
+1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), stopping only at red or amber lights. When a new route arrives, the car's clock carries on, so the lights don't jump. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
 2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic, plans fresh routes from the car's position, and says **switch** only if the best new route saves at least 1 minute. It also gives the reason ("avoids Accident").
 3. The page switches straight away (with "Auto-reroute" ticked) or asks you first.
 
@@ -127,7 +147,7 @@ These choices come straight from the two LTA guides and from the live data we pu
 | DataMall **ignores `$filter`**, so it cannot send "only nearby" or "only expressways" | Tested live | The server must download everything. Saving happens between server and device (nearby view + gzip). |
 | DataMall replies are gzip-compressed: one page is 102.8 KB raw → 9.7 KB sent | Tested live | A full refresh costs ~2.8 MB, only while someone uses the app. Our own replies are gzip-compressed too. |
 | Traffic lights: Faulty Traffic Lights (live, SVY21 X/Y) and the TrafficLight map layer (zipped shapefile, SVY21, 45,093 heads) | DataMall guide 2.14, 2.22, Annex E; tested live | Own zip/shapefile readers and SVY21 converter (no packages). Checked: converted junctions sit a median 2.5 m from LTA road links. |
-| No live signal timing anywhere in DataMall | DataMall guide | Lights add an average expected wait, only where live speed is unknown |
+| No live signal timing anywhere in DataMall, and Singapore's lights are adaptive | DataMall guide | Simulated, fixed timetables per junction. Planning uses their average wait; the drive uses their red/green phases. |
 | OneMap (Singapore's official map) search now needs an account token | Tested live (HTTP 401) | Place search uses Nominatim (OpenStreetMap) and follows its rules: ≤1 request/s, search on Enter (no search-as-you-type), results cached |
 | Update frequency: speed bands 5 min, incidents 2 min, floods 3 min | DataMall guide | `trafficService` refreshes each feed on that schedule (`settings.refreshMinutes`) |
 | LTA renames fields between versions (Band → SpeedBand, RoadID → EventID, v2/v3/v4 URLs) | DataMall guide, change log | All LTA field names are in one adapter file |
@@ -181,7 +201,7 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 
 - **OSRM picks candidate routes using normal-traffic speeds.** Live traffic only re-ranks them (section 7).
 - **The OSRM demo server is for testing only.** It is rate-limited and may be slow or refuse requests. Use your own for anything serious.
-- **Traffic-light waits are averages.** A route through a junction on a non-expressway flyover may count a light it doesn't actually stop at.
+- **Traffic-light phases are simulated**, not real: the countdowns show a realistic timetable, not what the real light is doing. A route through a junction on a non-expressway flyover may count a light it doesn't actually stop at.
 - **Nominatim's free service allows about 1 search per second**, and its coverage of building names is less complete than OneMap's.
 - **Incidents have no direction field.** An incident on the other side of an expressway (within 30 m) is still counted. The direction is only in the message text ("towards Tuas"), which we don't read yet.
 - **Delay values are estimates** (`incidentDelayS` in `settings.js`), not measured.

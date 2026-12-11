@@ -3,7 +3,8 @@
 
    IN PLAIN ENGLISH
    The web server itself. For every request from the browser it decides:
-     - "/api/..." → run the matching handler from http/api.js and reply with JSON
+     - "/api/..."    → run the matching handler from http/api.js and reply with JSON
+     - "/shared/..." → send a file from shared/ (code the browser and server both use)
      - anything else → send a file from public/ (the web page)
    It also turns errors into clear replies:
      400 = your request was wrong, 403 = not allowed,
@@ -14,12 +15,14 @@
    ============================================================================ */
 
 import http from 'node:http';
+import path from 'node:path';
 import { createApi } from './http/api.js';
 import { serveStatic } from './http/static.js';
 import { sendJson, readJsonBody, isFromThisApp } from './http/util.js';
 
 export function createApp({ traffic, reports, engine, keys, geocoder, publicDir }) {
   const api = createApi({ traffic, reports, engine, keys, geocoder });
+  const sharedDir = path.join(publicDir, '..', 'shared'); // code used by both server and browser
 
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -46,6 +49,7 @@ export function createApp({ traffic, reports, engine, keys, geocoder, publicDir 
       res.writeHead(405);
       return res.end();
     }
+    if (url.pathname.startsWith('/shared/')) return serveStatic(res, sharedDir, url.pathname.slice('/shared'.length));
     return serveStatic(res, publicDir, url.pathname);
   });
 }
