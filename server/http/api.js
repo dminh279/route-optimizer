@@ -16,7 +16,8 @@
      POST   /api/routes   { from, to }               → best routes right now, fastest first
      POST   /api/reroute  { position, to, current }  → should the driver switch route?
      GET    /api/reports                    Driver reports
-     POST   /api/reports  { kind: 'jam'|'flood', lat, lon } → add a report
+     POST   /api/reports  { kind: 'jam'|'flood'|'closure', lat, lon } → add a report
+     DELETE /api/reports?id=N               Remove one report (e.g. lift a road closure)
      DELETE /api/reports                    Remove all reports
      GET    /api/key                        { hasKey }  (the key itself is never sent out)
      POST   /api/key      { key }           → check with DataMall, then save to .env
@@ -106,7 +107,8 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       const from = parsePoint(body.from, 'from');
       const to = parsePoint(body.to, 'to');
       const routes = await planRoutes({ from, to, engine, traffic: await currentTraffic() });
-      return { routes: routes.map(toRouteView) };
+      // noWayThrough: routes exist, but every one we found runs into a closed road.
+      return { routes: routes.map(toRouteView), noWayThrough: routes.length > 0 && routes.every(r => r.summary.blocked) };
     },
 
     'POST /api/reroute': async ({ body }) => {
@@ -116,6 +118,7 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       const d = await decideReroute({ position, to, current, engine, traffic: await currentTraffic() });
       return {
         shouldSwitch: d.shouldSwitch,
+        noWayThrough: d.noWayThrough,
         savingS: Math.round(d.savingS),
         reason: d.reason,
         current: toRouteView(d.current),
@@ -125,7 +128,14 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
 
     'GET /api/reports': async () => ({ reports: reports.list() }),
     'POST /api/reports': async ({ body }) => ({ report: reports.add(body) }),
-    'DELETE /api/reports': async () => { reports.clear(); return { ok: true }; },
+    'DELETE /api/reports': async ({ query }) => {
+      if (query.has('id')) {
+        if (!reports.remove(query.get('id'))) throw new ValidationError('No report with that id (it may have expired).');
+        return { ok: true };
+      }
+      reports.clear();
+      return { ok: true };
+    },
 
     'GET /api/key': async () => ({ hasKey: keys.hasKey() }),
     'POST /api/key': async ({ body }) => ({ ok: true, ...(await keys.setKey(body.key)) }),
@@ -150,11 +160,12 @@ function toRouteView(route) {
       axis: g.axis, plan: g.plan, expectedWaitS: r1(g.expectedWaitS), liveSpeed: g.liveSpeed,
     })),
     detour: Boolean(route.detour),
+    barriers: route.barriers,
     summary: {
       lengthM: Math.round(s.lengthM), freeFlowS: Math.round(s.freeFlowS), withTrafficS: Math.round(s.withTrafficS),
       signalCount: s.signalCount, signalWaitS: Math.round(s.signalWaitS),
-      hazardDelayS: Math.round(s.hazardDelayS), totalS: Math.round(s.totalS),
+      hazardDelayS: Math.round(s.hazardDelayS), blocked: s.blocked, totalS: Math.round(s.totalS),
     },
-    hits: route.hits.map(h => ({ source: h.source, type: h.type, label: h.label, lat: h.lat, lon: h.lon, delayS: h.delayS, detail: h.detail, segIndex: h.segIndex })),
+    hits: route.hits.map(h => ({ source: h.source, type: h.type, label: h.label, lat: h.lat, lon: h.lon, delayS: h.delayS, detail: h.detail, segIndex: h.segIndex, blocking: Boolean(h.blocking) })),
   };
 }

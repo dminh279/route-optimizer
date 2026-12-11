@@ -12,7 +12,10 @@
    the app needs no changes.
 
    HAZARD SHAPE
-   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail }
+   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail, blocking }
+   blocking = true means the road is CLOSED (a barrier), not just slow: a route
+   through it is "blocked". Today only driver-reported closures block. LTA's own
+   "Road Block" incidents stay a big delay, because they are often only some lanes.
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
@@ -56,7 +59,7 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
     if (!kind) continue;
     hazards.push({
       source: 'report', type: r.kind, label: kind.label, lat: r.lat, lon: r.lon,
-      radiusM: kind.radiusM, delayS: kind.delayS, detail: '',
+      radiusM: kind.radiusM, delayS: kind.delayS, detail: '', blocking: Boolean(kind.blocking), reportId: r.id,
     });
   }
 

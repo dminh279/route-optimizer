@@ -47,6 +47,13 @@ export function createReportStore({ now = () => Date.now() } = {}) {
       return reports.map(r => ({ ...r }));
     },
 
+    /** Removes one report (e.g. "lift this road closure"). Returns true if it existed. */
+    remove(id) {
+      const before = reports.length;
+      reports = reports.filter(r => r.id !== Number(id));
+      return reports.length < before;
+    },
+
     clear() {
       reports = [];
     },

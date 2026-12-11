@@ -58,9 +58,13 @@ export const SETTINGS = {
   reports: {
     jam: { label: 'Reported jam', delayS: 600, radiusM: 80 },
     flood: { label: 'Reported flood', delayS: 1800, radiusM: 120 },
-    // A closed road (or a breakdown blocking it): a huge delay, so any way around wins.
-    closure: { label: 'Reported road closure', delayS: 3600, radiusM: 40 },
+    // A closed road (or a breakdown blocking it): a BARRIER. A route through it is
+    // "blocked", not just slow, and the simulated car stops in front of it.
+    closure: { label: 'Reported road closure', delayS: 3600, radiusM: 40, blocking: true },
   },
+  // Looking for a way around closures: try passing on each side of the closure,
+  // then (if that hits another closure) around that one too, a few steps deep.
+  closureSearch: { offsetM: 900, maxDepth: 3, maxRequests: 8 },
   reportLifetimeMin: 60,  // reports disappear after an hour
 
   // --- Traffic lights -----------------------------------------------------------

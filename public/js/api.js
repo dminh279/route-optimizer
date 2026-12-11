@@ -57,6 +57,7 @@ export const api = {
 
   reports: () => call('GET', '/api/reports'),
   addReport: (kind, lat, lon) => call('POST', '/api/reports', { kind, lat, lon }),
+  removeReport: id => call('DELETE', `/api/reports?id=${encodeURIComponent(id)}`),
   clearReports: () => call('DELETE', '/api/reports'),
 
   keyStatus: () => call('GET', '/api/key'),

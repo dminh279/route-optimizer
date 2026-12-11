@@ -95,20 +95,29 @@ export function createMapView(elementId, { onMapClick, onUserMove }) {
       }
     },
 
-    /** Draws driver reports (jam / flood / road closure). */
-    drawReports(reports) {
+    /**
+     * Draws driver reports (jam / flood / road closure). Clicking one opens a small
+     * box with a button to remove it ("Lift this closure"), which calls onRemove(id).
+     */
+    drawReports(reports, { onRemove } = {}) {
       layers.reports.clearLayers();
       const look = {
-        jam: { icon: '🚗', label: 'Reported jam', radius: 80 },
-        flood: { icon: '🌊', label: 'Reported flood', radius: 120 },
-        closure: { icon: '⛔', label: 'Reported road closure', radius: 40 },
+        jam: { icon: '🚗', label: 'Reported jam', radius: 80, remove: 'Remove this report' },
+        flood: { icon: '🌊', label: 'Reported flood', radius: 120, remove: 'Remove this report' },
+        closure: { icon: '⛔', label: 'Road closed', radius: 40, remove: 'Lift this closure (reopen the road)' },
       };
       for (const r of reports) {
         const k = look[r.kind] || look.jam;
-        L.circle([r.lat, r.lon], { radius: k.radius, color: cssVar('--warn'), weight: 1, fillOpacity: 0.15 }).addTo(layers.reports);
-        L.marker([r.lat, r.lon], { icon: emojiIcon(k.icon) })
-          .bindPopup(`${k.label}<br><small>${new Date(r.createdAt).toLocaleTimeString()}</small>`)
-          .addTo(layers.reports);
+        // interactive: false, so clicking the circle doesn't also count as a click on the map
+        L.circle([r.lat, r.lon], { radius: k.radius, color: cssVar('--warn'), weight: 1, fillOpacity: 0.15, interactive: false }).addTo(layers.reports);
+        const box = document.createElement('div');
+        box.innerHTML = `<b>${k.label}</b><br><small>${new Date(r.createdAt).toLocaleTimeString()}</small><br>`;
+        const button = document.createElement('button');
+        button.className = 'link';
+        button.textContent = k.remove;
+        button.onclick = () => { map.closePopup(); onRemove?.(r.id); };
+        box.appendChild(button);
+        L.marker([r.lat, r.lon], { icon: emojiIcon(k.icon), title: k.label }).bindPopup(box).addTo(layers.reports);
       }
     },
 
