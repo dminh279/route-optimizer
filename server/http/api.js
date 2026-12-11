@@ -144,9 +144,11 @@ function toRouteView(route) {
     dist: route.dist.map(r1),
     dur: route.dur.map(r1),
     segTimes: route.segTimes.map(r1),
-    segWaits: route.segWaits,
     segBands: route.segBands,
-    signals: route.signals.map(g => ({ segIndex: g.segIndex, lat: g.lat, lon: g.lon, waitS: g.waitS })),
+    signals: route.signals.map(g => ({
+      segIndex: g.segIndex, alongM: r1(g.alongM), lat: g.lat, lon: g.lon, heads: g.heads,
+      axis: g.axis, plan: g.plan, expectedWaitS: r1(g.expectedWaitS), liveSpeed: g.liveSpeed,
+    })),
     detour: Boolean(route.detour),
     summary: {
       lengthM: Math.round(s.lengthM), freeFlowS: Math.round(s.freeFlowS), withTrafficS: Math.round(s.withTrafficS),

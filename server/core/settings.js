@@ -58,6 +58,8 @@ export const SETTINGS = {
   reports: {
     jam: { label: 'Reported jam', delayS: 600, radiusM: 80 },
     flood: { label: 'Reported flood', delayS: 1800, radiusM: 120 },
+    // A closed road (or a breakdown blocking it): a huge delay, so any way around wins.
+    closure: { label: 'Reported road closure', delayS: 3600, radiusM: 40 },
   },
   reportLifetimeMin: 60,  // reports disappear after an hour
 
@@ -65,11 +67,26 @@ export const SETTINGS = {
   signals: {
     groupWithinM: 40,        // signal heads within 40 m of each other belong to one junction
     onRouteWithinM: 25,      // a junction is "on the route" if the route passes within 25 m
-    // Expected wait per signalised junction. Webster's classic formula for the average
-    // delay at a fixed-time light, with a typical ~120 s cycle and ~40% green, gives
-    // ~20 s. Only added where LTA live speeds are NOT known: where they are known,
-    // the measured speed already includes time spent at lights.
-    averageWaitS: 20,
+    stopLineBackM: 12,       // cars stop about 12 m before the middle of the junction
+    // Where LTA live speed is known, that speed already includes average waiting at
+    // lights. The simulated drive removes that average from the road just before the
+    // light (looking back at most this far), then adds the REAL simulated stop instead.
+    creditWithinM: 300,
+
+    // SIMULATED timetables (LTA publishes no real ones; see shared/signalTiming.js).
+    // Chosen so a normal crossroads averages ~20 s of waiting (Webster's estimate
+    // for a ~120 s round with ~40% green).
+    plan: {
+      pedestrianMaxHeads: 4,          // ≤ 4 signal heads: treat as a pedestrian crossing
+      pedestrianCycleS: [60, 90],
+      pedestrianGreenShare: 0.65,     // cars get green most of the time
+      mediumMaxHeads: 12,             // 5–12 heads: a normal crossroads
+      mediumCycleS: [90, 120],
+      largeCycleS: [120, 150],        // 13+ heads: a big junction
+      greenShare: [0.35, 0.45],       // share of the round each direction gets green
+      amberS: 3,
+      allRedS: 2,                     // everyone red between the two directions
+    },
   },
   // Faulty lights (live from DataMall). Type codes from the guide: 2 = Blackout, 13 = Flashing Yellow.
   faultyLightDelayS: { 'Blackout': 180, 'Flashing Yellow': 120 },

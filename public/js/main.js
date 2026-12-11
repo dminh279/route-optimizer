@@ -13,13 +13,15 @@
                         └──► drive.js   (the pretend drive)
 
    It also reloads traffic every 2 minutes, re-plans your trip when traffic
-   changes, and (in "Nearby only" mode) keeps the traffic area centred on the car.
+   changes, (in "Nearby only" mode) keeps the traffic area centred on the car,
+   and shows the simulated traffic-light countdowns your settings ask for.
    ============================================================================ */
 
 import { $, escapeHtml, distanceM } from './util.js';
 import { api } from './api.js';
 import { createMapView } from './mapView.js';
 import { createDriveSimulator } from './drive.js';
+import { signalState } from '../../shared/signalTiming.js';
 import * as panel from './panel.js';
 
 const TRAFFIC_REFRESH_MS = 2 * 60_000;
@@ -216,8 +218,9 @@ const drive = createDriveSimulator({
   onMove: (pos, info) => {
     state.carPos = pos;
     mapView.moveCar(pos.lat, pos.lon, { follow: $('followCar').checked });
-    const now = pos.waiting ? '🚦 waiting at a traffic light' : `${Math.round(pos.speedKmh)} km/h`;
+    const now = pos.waiting ? `${info.light?.state.color === 'amber' ? '🟠' : '🔴'} stopped at a light` : `${Math.round(pos.speedKmh)} km/h`;
     panel.setDriveInfo(`${info.speedup}× · ${now} · driven ${Math.round(info.elapsedS / 60)} min · about ${Math.round(info.leftS / 60)} min to go`);
+    showDrivingLights(info.light, info.lightsAhead);
     // "Nearby only": keep the traffic area centred on the car.
     const movedFar = state.areaCenter && distanceM(pos, state.areaCenter) > NEARBY_MOVE_REFRESH_M;
     if (state.area === 'nearby' && movedFar && Date.now() - state.areaFetchedAt > NEARBY_MIN_GAP_MS) {
@@ -226,9 +229,10 @@ const drive = createDriveSimulator({
     }
   },
   onRouteChanged: (route, fromSegment) => mapView.drawRoutes([route], 0, { fromSegment, fit: false }),
-  onArrive: ({ elapsedS, switches }) => {
+  onArrive: ({ elapsedS, switches, stopsMade, waitedS }) => {
     stopDrive();
-    panel.setDriveInfo(`Arrived in ${Math.round(elapsedS / 60)} min (simulated) · ${switches} reroute${switches === 1 ? '' : 's'}.`);
+    panel.setDriveInfo(`Arrived in ${Math.round(elapsedS / 60)} min (simulated) · stopped at ${stopsMade} red light${stopsMade === 1 ? '' : 's'} `
+      + `(${Math.round(waitedS / 60)} min waiting) · ${switches} reroute${switches === 1 ? '' : 's'}.`);
   },
   onMessage: text => panel.showBanner(text, { autoHideMs: 6000 }),
   autoSwitch: () => $('autoReroute').checked,
@@ -250,6 +254,8 @@ function stopDrive() {
   drive.stop();
   state.carPos = null;
   mapView.removeCar();
+  mapView.showLightCountdowns([]);
+  panel.showLightHud(null);
   panel.setDriving(false);
   panel.hideBanner();
   showTripPoints(); // unlocks the pins
@@ -266,6 +272,67 @@ $('simSpeed').onchange = e => drive.setSpeedup(e.target.value);
 // Ticking "Follow car" again jumps straight back to the car.
 $('followCar').onchange = e => { if (e.target.checked && state.carPos) mapView.centreOn(state.carPos.lat, state.carPos.lon); };
 
+// "⛔ Close the road ahead": simulates the road breaking down in front of the car.
+// It is an ordinary road-closure report, so the server's rerouting has to find a way around it.
+// Distance: at least 1.5 km, and far enough that the car needs ~8 REAL seconds to get there
+// (at 30× playback the car covers ~400 m per real second; the reroute needs a moment to arrive).
+$('closeAhead').onclick = async () => {
+  const kmh = Math.max(state.carPos?.speedKmh || 0, 50);
+  const metres = Math.min(6000, Math.max(1500, (kmh / 3.6) * Number($('simSpeed').value) * 8));
+  const p = drive.pointAhead(metres);
+  if (!p) return;
+  try {
+    await api.addReport('closure', p.lat, p.lon);
+    mapView.drawReports((await api.reports()).reports);
+    panel.showBanner('⛔ Road closed ahead (simulated). Looking for a way around…', { autoHideMs: 4000 });
+    drive.recheckNow();
+  } catch (e) { panel.showBanner(`Could not close the road: ${e.message}`, { autoHideMs: 5000 }); }
+};
+
+// ---------------------------------------------------------------------------
+// PART 4b: Traffic-light countdowns (SIMULATED timings, see shared/signalTiming.js).
+// Setting "lightDisplay": 'current' = only the light ahead / we are stopped at,
+// 'route' = every light still ahead on the route, 'off' = none.
+// ---------------------------------------------------------------------------
+const lightKey = l => `${l.lat.toFixed(5)},${l.lon.toFixed(5)}`;
+const toBubble = (light, st, current) => ({
+  key: lightKey(light), lat: light.lat, lon: light.lon, color: st.color, seconds: Math.ceil(st.secondsLeft), current,
+});
+
+/** While driving: called on every move with the current light and all lights ahead. */
+function showDrivingLights(current, lightsAhead) {
+  const mode = settings.lightDisplay;
+  if (mode === 'off') { mapView.showLightCountdowns([]); return panel.showLightHud(null); }
+  const items = mode === 'route'
+    ? lightsAhead.map(({ light, state: st }) => toBubble(light, st, current?.light === light))
+    : current ? [toBubble(current.light, current.state, true)] : [];
+  mapView.showLightCountdowns(items);
+  panel.showLightHud(current);
+}
+
+/** Not driving, "Every light on my route": count the selected route's lights down in real time. */
+function showRouteLightsIdle() {
+  if (drive.isDriving()) return;
+  const route = state.routes[state.selected];
+  if (settings.lightDisplay !== 'route' || !route) { mapView.showLightCountdowns([]); return; }
+  const now = Date.now() / 1000;
+  mapView.showLightCountdowns(route.signals.map(s => toBubble(s, signalState(s.plan, s.axis, now), false)));
+}
+setInterval(showRouteLightsIdle, 1000);
+
+// ---------------------------------------------------------------------------
+// PART 4c: Settings, remembered in this browser (localStorage; works without it too).
+// ---------------------------------------------------------------------------
+const SETTINGS_KEY = 'rerouteSG.settings';
+const settings = { lightDisplay: 'current' };
+try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch { /* storage blocked: use defaults */ }
+$('lightDisplay').value = settings.lightDisplay;
+$('lightDisplay').onchange = e => {
+  settings.lightDisplay = e.target.value;
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* not saved, still works now */ }
+  showRouteLightsIdle();
+};
+
 // ---------------------------------------------------------------------------
 // PART 5: Driver reports.
 // ---------------------------------------------------------------------------
@@ -277,6 +344,7 @@ function setReportMode(kind) {
 }
 $('repJam').onclick = () => setReportMode('jam');
 $('repFlood').onclick = () => setReportMode('flood');
+$('repClosure').onclick = () => setReportMode('closure');
 $('repClear').onclick = async () => {
   await api.clearReports();
   mapView.drawReports([]);

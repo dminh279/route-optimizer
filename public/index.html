@@ -95,6 +95,8 @@
         <label><input type="checkbox" id="followCar" checked> Follow car</label>
       </div>
       <div id="driveInfo" class="hint"></div>
+      <!-- Only while driving: simulate the road breaking down in front of you -->
+      <button id="closeAhead" class="ghost" type="button" hidden title="Puts a road closure on your route about 1.5 km ahead of the car">⛔ Close the road ahead</button>
     </section>
 
     <!-- Driver reports -->
@@ -104,9 +106,23 @@
       <div class="row">
         <button id="repJam" class="ghost" type="button">🚗 Jam</button>
         <button id="repFlood" class="ghost" type="button">🌊 Flood</button>
+        <button id="repClosure" class="ghost" type="button">⛔ Closure</button>
         <button id="repClear" class="link" type="button">Clear reports</button>
       </div>
     </section>
+
+    <!-- Settings (remembered in this browser) -->
+    <details class="card" id="settingsBox">
+      <summary>⚙ Settings</summary>
+      <label class="setting">Traffic-light countdowns
+        <select id="lightDisplay">
+          <option value="current" selected>Current light only</option>
+          <option value="route">Every light on my route</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <p class="hint small">Light timings are <b>simulated</b>: LTA does not publish live signal timings, and Singapore's lights adapt to traffic. Each junction gets a realistic fixed timetable, so the car stops only when its light is red or amber.</p>
+    </details>
 
     <!-- How much traffic to download and show -->
     <section class="card">
@@ -139,6 +155,8 @@
 
   <main id="map" aria-label="Map"></main>
   <div id="banner" role="status" hidden></div>
+  <!-- The current traffic light, big, in the corner of the map (filled in by panel.js) -->
+  <div id="lightHud" role="status" aria-live="polite" hidden></div>
 
   <!-- Leaflet (the map library) first, then our code. "type=module" lets our files import each other. -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>

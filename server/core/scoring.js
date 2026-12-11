@@ -8,12 +8,17 @@
    a "normal traffic" travel time. For each piece we:
      1. look up the matching LTA road link and its live speed; if traffic is
         slower than normal, we use the slower time;
-     2. count the traffic-light junctions the route goes through, and add an
-        expected wait at each one, but only where we have NO live LTA speed
-        (where we do, the measured speed already includes waiting at lights);
+     2. find the traffic-light junctions the route goes through, with where
+        the car would stop and the light's (simulated) timetable. For PLANNING
+        we add each light's average wait, but only where we have no live LTA
+        speed (where we do, the measured speed already includes waiting);
      3. add extra minutes for every hazard (accident, flood, faulty light,
         report…) the route passes close to.
    The result ("score") is what we use to rank routes. Lowest total time wins.
+
+   For the SIMULATED DRIVE we also give a driving time per piece that leaves
+   out waiting at lights: the browser adds real stops itself, depending on
+   whether each simulated light is red or green when the car gets there.
 
    ROUTE SHAPE (input, from the routing adapter)
      { coords: [[lon, lat], ...],   // points along the route, in the routing engine's order
@@ -21,16 +26,19 @@
        dur:    [seconds, ...] }     // normal-traffic time of each piece
 
    SCORED ROUTE SHAPE (output) = the route plus:
-     segTimes: [seconds, ...]   live time of each piece, INCLUDING any wait at a light (used to animate the drive)
-     segWaits: [seconds, ...]   of which: expected wait at a traffic light (0 for most pieces)
+     segTimes: [seconds, ...]   DRIVING time of each piece, without stops at lights (used by the simulated drive)
      segBands: [band, ...]      LTA speed band of each piece (0 = no LTA data), used to colour the route
-     signals:  [{ segIndex, lat, lon, waitS }, ...]   traffic-light junctions on the route
+     signals:  [{ segIndex, alongM, lat, lon, heads, axis, plan, expectedWaitS, liveSpeed }, ...]
+               traffic lights on the route, in driving order. alongM = metres into piece
+               segIndex where the car stops; axis/plan → see shared/signalTiming.js
      hits:     [hazard, ...]    hazards the route passes (each with segIndex = where)
      summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS }
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
-import { toMetres, distanceToSegmentM } from './geo.js';
+import { toMetres, distanceToSegmentM, bearingDeg } from './geo.js';
+import { signalPlan } from './signalPlan.js';
+import { approachAxis, expectedWaitS } from '../../shared/signalTiming.js';
 
 /**
  * The speed (km/h) to assume on an LTA link right now, or null when traffic
@@ -46,7 +54,7 @@ export function scoreRoute(route, traffic) {
   const { coords, dist, dur } = route;
   const { speedIndex, hazards = [], junctions } = traffic;
   const points = coords.map(([lon, lat]) => toMetres(lat, lon));
-  const segTimes = [], segBands = [], segCategories = [];
+  const liveTimes = [], segBands = [], segCategories = [];
   let lengthM = 0, freeFlowS = 0, withTrafficS = 0;
 
   // PART 1: re-time every piece of the route with LTA's live speed.
@@ -65,7 +73,7 @@ export function scoreRoute(route, traffic) {
         if (kmh) liveS = Math.max(normalS, metres / (kmh / 3.6));
       }
     }
-    segTimes.push(liveS);
+    liveTimes.push(liveS);
     segBands.push(band);
     segCategories.push(category);
     lengthM += metres;
@@ -73,28 +81,13 @@ export function scoreRoute(route, traffic) {
     withTrafficS += liveS;
   }
 
-  // PART 2: traffic-light junctions the route goes through.
-  const signals = [];
-  const segWaits = new Array(dist.length).fill(0);
-  if (junctions?.size) {
-    const counted = new Set();
-    const near = SETTINGS.signals.onRouteWithinM;
-    for (let i = 0; i < dist.length; i++) {
-      if (segCategories[i] === 1) continue; // expressways have no traffic lights (this also skips flyovers over junctions)
-      const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
-      junctions.forEachNear((lat1 + lat2) / 2, (lon1 + lon2) / 2, near + dist[i] / 2, e => {
-        if (counted.has(e.link) || distanceToSegmentM(e.a, points[i], points[i + 1]) > near) return;
-        counted.add(e.link);
-        // Live LTA speed on this piece already includes stopping at lights → no extra wait.
-        const waitS = segBands[i] ? 0 : SETTINGS.signals.averageWaitS;
-        segWaits[i] += waitS;
-        segTimes[i] += waitS;
-        signals.push({ segIndex: i, lat: e.link.lat, lon: e.link.lon, waitS });
-      });
-    }
-    signals.sort((a, b) => a.segIndex - b.segIndex);
-  }
-  const signalWaitS = signals.reduce((sum, s) => sum + s.waitS, 0);
+  // PART 2: traffic lights the route goes through.
+  const signals = findSignals({ coords, dist, points, segBands, segCategories, junctions });
+  // For planning: average waits, only where live speed does not already include them.
+  const signalWaitS = signals.filter(s => !s.liveSpeed).reduce((sum, s) => sum + s.expectedWaitS, 0);
+  // For the simulated drive: driving times with the average light delay taken back out of
+  // LTA's live speed, just before each light (the car will make its own real stops there).
+  const segTimes = removeAverageLightDelay({ liveTimes, dur, dist, signals });
 
   // PART 3: hazards the route passes close to, and where (segIndex).
   const hits = [];
@@ -112,7 +105,6 @@ export function scoreRoute(route, traffic) {
   return {
     ...route,
     segTimes,
-    segWaits,
     segBands,
     signals,
     hits,
@@ -123,4 +115,73 @@ export function scoreRoute(route, traffic) {
       totalS: withTrafficS + signalWaitS + hazardDelayS,
     },
   };
+}
+
+/**
+ * Every traffic-light junction within SETTINGS.signals.onRouteWithinM of the route
+ * (expressways skipped: they have no lights, and this also ignores junctions under flyovers),
+ * with the point where the car stops and the junction's simulated timetable.
+ */
+function findSignals({ coords, dist, points, segBands, segCategories, junctions }) {
+  const signals = [];
+  if (!junctions?.size) return signals;
+  const { onRouteWithinM, stopLineBackM } = SETTINGS.signals;
+
+  // STEP 1: for each junction near the route, find the route piece CLOSEST to it
+  // (not just the first one within range, which could end well before the junction).
+  const closest = new Map(); // junction entry → { i, d }
+  for (let i = 0; i < dist.length; i++) {
+    if (segCategories[i] === 1) continue;
+    const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
+    junctions.forEachNear((lat1 + lat2) / 2, (lon1 + lon2) / 2, onRouteWithinM + dist[i] / 2, e => {
+      const d = distanceToSegmentM(e.a, points[i], points[i + 1]);
+      if (d <= onRouteWithinM && d < (closest.get(e)?.d ?? Infinity)) closest.set(e, { i, d });
+    });
+  }
+
+  // STEP 2: where on that piece the car stops (a few metres before the junction), and the light's details.
+  const seen = new Set();
+  for (const [e, { i }] of closest) {
+    const j = e.link;
+    if (seen.has(j)) continue; // the same junction can be filed in several map squares
+    seen.add(j);
+    const a = points[i], b = points[i + 1];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const t = len ? ((e.a[0] - a[0]) * (b[0] - a[0]) + (e.a[1] - a[1]) * (b[1] - a[1])) / (len * len) : 0;
+    const alongM = Math.max(0, Math.min(1, Math.max(0, t)) * dist[i] - stopLineBackM);
+
+    const plan = j.plan || signalPlan(j);
+    signals.push({
+      segIndex: i, alongM, lat: j.lat, lon: j.lon, heads: j.heads,
+      axis: approachAxis(bearingDeg(a, b)), plan,
+      expectedWaitS: expectedWaitS(plan),
+      liveSpeed: segBands[i] > 0,
+    });
+  }
+  return signals.sort((x, y) => x.segIndex - y.segIndex || x.alongM - y.alongM);
+}
+
+/**
+ * LTA's live speed on a road with lights is an AVERAGE that includes stopping at them.
+ * The simulated car makes its own stops, so for each such light we take its average
+ * wait back out of the pieces just before it (up to SETTINGS.signals.creditWithinM back),
+ * never making a piece faster than its normal-traffic time.
+ * On average, the simulated drive then takes as long as the plan says.
+ */
+function removeAverageLightDelay({ liveTimes, dur, dist, signals }) {
+  const times = [...liveTimes];
+  for (const s of signals) {
+    if (!s.liveSpeed) continue;
+    let credit = s.expectedWaitS, back = 0;
+    for (let i = s.segIndex; i >= 0 && credit > 0 && back <= SETTINGS.signals.creditWithinM; i--) {
+      const spare = times[i] - dur[i]; // how much slower than normal this piece is
+      if (spare > 0) {
+        const take = Math.min(spare, credit);
+        times[i] -= take;
+        credit -= take;
+      }
+      back += dist[i];
+    }
+  }
+  return times;
 }

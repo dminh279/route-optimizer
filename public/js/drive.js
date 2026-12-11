@@ -4,10 +4,11 @@
    IN PLAIN ENGLISH
    A pretend drive, so you can watch live rerouting without being in a car.
 
-   - A dot moves along the chosen route using the live time of each piece of
-     road: slow roads take longer, and at traffic lights (where the server
-     added an expected wait) the dot STOPS for that wait, then drives on.
+   - motion.js moves the car: it drives each piece of road at its live
+     traffic speed, and at each traffic light it stops only if the
+     (simulated) light is red or amber when it gets there.
    - The playback speed can be changed at any time (1× = real time … 120×).
+     The car's clock, and so every light's countdown, runs at that speed.
    - Every few minutes of driving (or right away when traffic changes) it
      sends the car's position and the road still ahead to the server
      (/api/reroute), and the server decides whether another route is faster.
@@ -16,6 +17,8 @@
    In the future, a phone app connected to the car's OBU would do the same
    thing with the real GPS position and the OBU's real speed instead.
    ============================================================================ */
+
+import { createMotion } from './motion.js';
 
 const TICK_MS = 200;               // how often the dot moves
 // When to ask the server again: after 3 minutes of SIMULATED driving, but at least
@@ -28,62 +31,14 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
   let d = null;       // the current drive, or null when not driving
   let speedup = 30;   // simulated seconds per real second
 
-  // --- Moving along the route ---------------------------------------------------
-  // d.seg = which piece of road we are on; d.t = seconds spent on that piece so far.
-  // A piece's time = (wait at a traffic light, if any) + (time to drive it).
-  function advance(seconds) {
-    d.t += seconds;
-    while (d.seg < d.route.segTimes.length && d.t >= d.route.segTimes[d.seg]) {
-      d.t -= d.route.segTimes[d.seg];
-      d.seg++;
-    }
-  }
-
-  const waitOf = i => d.route.segWaits?.[i] || 0;
-  const atEnd = () => d.seg >= d.route.segTimes.length;
-
-  /** Where the car is, whether it is waiting at a light, and its speed (km/h). */
-  function state() {
-    const r = d.route;
-    if (atEnd()) { const [lon, lat] = r.coords[r.coords.length - 1]; return { lat, lon, waiting: false, speedKmh: 0 }; }
-    const wait = waitOf(d.seg);
-    const driveS = r.segTimes[d.seg] - wait;
-    const waiting = d.t < wait;
-    const f = waiting || driveS <= 0 ? 0 : Math.min(1, (d.t - wait) / driveS); // how far along this piece (0–1)
-    const [lon1, lat1] = r.coords[d.seg], [lon2, lat2] = r.coords[d.seg + 1];
-    return {
-      lat: lat1 + (lat2 - lat1) * f,
-      lon: lon1 + (lon2 - lon1) * f,
-      waiting,
-      speedKmh: waiting || driveS <= 0 ? 0 : (r.dist[d.seg] / driveS) * 3.6,
-    };
-  }
-
-  function secondsLeft() {
-    let s = -d.t;
-    for (let i = d.seg; i < d.route.segTimes.length; i++) s += d.route.segTimes[i];
-    return s;
-  }
-
-  /** The part of the route still ahead, starting exactly at the car, in the server's route shape. */
-  function routeAhead(pos) {
-    const r = d.route, i = d.seg;
-    const wait = waitOf(i), driveS = r.segTimes[i] - wait;
-    const leftOfPiece = driveS > 0 ? Math.max(0, Math.min(1, 1 - (d.t - wait) / driveS)) : 0;
-    return {
-      coords: [[pos.lon, pos.lat], ...r.coords.slice(i + 1)],
-      dist: [r.dist[i] * leftOfPiece, ...r.dist.slice(i + 1)],
-      dur: [r.dur[i] * leftOfPiece, ...r.dur.slice(i + 1)],
-    };
-  }
-
-  /** Swap in a new route that starts where the car was `lagSeconds` ago, then catch up. */
-  function adopt(route, lagSeconds) {
-    d.route = route;
-    d.seg = 0;
-    d.t = 0;
-    advance(Math.max(0, lagSeconds));
-    onRouteChanged(route, d.seg);
+  /** Swap in a new route that starts where the car was when we asked (clock `askedAt`), then catch up to now. */
+  function adopt(route, askedAt) {
+    const now = d.motion.clock;
+    const before = d.motion.stats;
+    d.motion = createMotion(route, askedAt);
+    d.motion.advance(now - askedAt);
+    d.carried = { stopsMade: d.carried.stopsMade + before.stopsMade, waitedS: d.carried.waitedS + before.waitedS };
+    onRouteChanged(route, d.motion.segment);
   }
 
   function tick() {
@@ -91,15 +46,18 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
     const dt = ((now - d.lastTick) / 1000) * speedup;
     d.lastTick = now;
     d.elapsed += dt;
-    advance(dt);
+    d.motion.advance(dt);
 
-    if (atEnd()) {
-      const summary = { elapsedS: d.elapsed, switches: d.switches };
+    if (d.motion.atEnd()) {
+      const s = d.motion.stats;
+      const summary = { elapsedS: d.elapsed, switches: d.switches, stopsMade: d.carried.stopsMade + s.stopsMade, waitedS: d.carried.waitedS + s.waitedS };
       stop();
       return onArrive(summary);
     }
-    const s = state();
-    onMove(s, { elapsedS: d.elapsed, leftS: secondsLeft(), speedup });
+    onMove(d.motion.position(), {
+      elapsedS: d.elapsed, leftS: d.motion.secondsLeft(), speedup,
+      light: d.motion.currentLight(), lightsAhead: d.motion.lightsAhead(),
+    });
 
     const realSince = Date.now() - d.lastCheckReal, simSince = d.elapsed - d.lastCheckSim;
     if (realSince > RECHECK_MIN_REAL_MS && (simSince > RECHECK_SIM_S || realSince > RECHECK_MAX_REAL_MS)) recheck();
@@ -107,34 +65,36 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
 
   // --- Asking the server "is there a faster way now?" -----------------------------
   async function recheck() {
-    if (!d || d.busy || atEnd()) return;
+    if (!d || d.motion.atEnd()) return;
+    if (d.busy) { d.checkAgain = true; return; } // one is running: check once more when it finishes
     d.busy = true;
     d.lastCheckReal = Date.now();
     d.lastCheckSim = d.elapsed;
     const drive = d;
-    const askedAt = drive.elapsed; // simulated time when we asked
+    const askedAt = drive.motion.clock; // the car's clock when we asked
     try {
-      const pos = state();
-      const decision = await api.reroute(pos, drive.destination, routeAhead(pos));
+      const pos = drive.motion.position();
+      const decision = await api.reroute(pos, drive.destination, drive.motion.routeAhead());
       if (d !== drive) return; // the drive was stopped while we waited
 
       if (decision.shouldSwitch) {
         const doSwitch = () => {
           if (d !== drive) return;
           drive.switches++;
-          adopt(decision.best, drive.elapsed - askedAt);
+          adopt(decision.best, askedAt);
         };
         const message = `saves ${Math.round(decision.savingS / 60)} min, ${decision.reason}`;
         if (autoSwitch()) { doSwitch(); onMessage(`↪ Rerouted: ${message}.`); }
         else offerSwitch(`Faster route found: ${message}.`, doSwitch);
       } else {
         // Same route, but with fresh live timings for the road ahead.
-        adopt(decision.current, drive.elapsed - askedAt);
+        adopt(decision.current, askedAt);
       }
     } catch (e) {
       onMessage(`Could not recheck traffic: ${e.message}`);
     } finally {
       drive.busy = false;
+      if (drive.checkAgain && d === drive) { drive.checkAgain = false; recheck(); }
     }
   }
 
@@ -148,13 +108,20 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
   return {
     start(route, destination) {
       stop();
-      d = { route, destination, seg: 0, t: 0, elapsed: 0, switches: 0, busy: false,
-        lastCheckReal: Date.now(), lastCheckSim: 0, lastTick: performance.now(), timer: null };
+      d = {
+        motion: createMotion(route, Date.now() / 1000), // the car's clock starts at the real time
+        destination, elapsed: 0, switches: 0, busy: false, carried: { stopsMade: 0, waitedS: 0 },
+        lastCheckReal: Date.now(), lastCheckSim: 0, lastTick: performance.now(), timer: null,
+      };
       d.timer = setInterval(tick, TICK_MS);
       onRouteChanged(route, 0);
     },
     stop,
     isDriving: () => Boolean(d),
+    /** The clock the traffic lights follow: the car's clock while driving, otherwise real time. */
+    clock: () => (d ? d.motion.clock : Date.now() / 1000),
+    /** The point on the current route `metres` ahead of the car (null when not driving). */
+    pointAhead: metres => (d ? d.motion.pointAhead(metres) : null),
     /** Change the playback speed (works while driving). */
     setSpeedup(n) { speedup = Math.max(1, Number(n) || 1); },
     /** Check right away (e.g. after new traffic data or a new report). */

@@ -4,8 +4,9 @@
    IN PLAIN ENGLISH
    Everything shown in the sidebar on the left: the live/demo status box,
    the key box, the From/To fields and their search results, the list of
-   routes, the drive button, and the pop-up banner at the top of the map
-   ("Rerouted: saves 5 min").
+   routes, the drive button, the pop-up banner at the top of the map
+   ("Rerouted: saves 5 min"), and the big traffic-light countdown in the
+   map's corner.
    Like mapView.js, this file only displays things. main.js decides when.
    ============================================================================ */
 
@@ -123,7 +124,28 @@ export function showRoutes(routes, selectedIndex, onSelect) {
 // --- Drive controls -----------------------------------------------------------
 export function setDriving(on) {
   $('driveBtn').textContent = on ? '■ Stop drive' : '▶ Simulate drive';
+  $('closeAhead').hidden = !on;
   if (on) showRoutesMessage('Driving the selected route. Traffic is rechecked as you go.');
+}
+
+// --- The current traffic light, big, in the corner of the map ---------------------
+const COLOR_WORD = { red: 'Red', amber: 'Amber', green: 'Green' };
+/**
+ * current = { state: { color, secondsLeft }, distanceM, waiting } from motion.js, or null to hide.
+ * Shows a big coloured circle with the seconds until the light changes.
+ */
+export function showLightHud(current) {
+  const hud = $('lightHud');
+  if (!current) { hud.hidden = true; return; }
+  const { color, secondsLeft } = current.state;
+  const seconds = Math.ceil(secondsLeft);
+  const what = current.waiting
+    ? `Stopped at a ${color} light`
+    : `${COLOR_WORD[color]} light in ${Math.round(current.distanceM)} m`;
+  const then = color === 'green' ? `turns amber in ${seconds} s` : `turns green in ${Math.ceil(current.state.secondsToGreen)} s`;
+  hud.innerHTML = `<div class="hud-light ${color}">${seconds}</div>
+    <div><div class="what">${what}</div><div class="hint small">${then}</div><div class="note">simulated timing</div></div>`;
+  hud.hidden = false;
 }
 export const setDriveInfo = text => { $('driveInfo').textContent = text; };
 
@@ -131,6 +153,7 @@ export const setDriveInfo = text => { $('driveInfo').textContent = text; };
 export function showReportMode(kind) {
   $('repJam').classList.toggle('on', kind === 'jam');
   $('repFlood').classList.toggle('on', kind === 'flood');
+  $('repClosure').classList.toggle('on', kind === 'closure');
 }
 
 // --- Banner at the top of the map -----------------------------------------------

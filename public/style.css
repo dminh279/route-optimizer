@@ -124,6 +124,29 @@ button.icon { padding: 6px 8px; line-height: 1; }
 .leaflet-popup-content { font-size: 13px; }
 .mk { font-size: 18px; line-height: 1; text-align: center; filter: drop-shadow(0 1px 1px rgba(0,0,0,.5)); }
 .mk.faulty { border: 2px solid var(--bad); border-radius: 6px; background: var(--panel); padding: 1px; }
+
+/* Traffic-light countdown bubbles on the map (simulated timings) */
+.cd {
+  width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center;
+  font: 700 11px/1 system-ui, sans-serif; color: #fff; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
+}
+.cd.current { width: 36px; height: 36px; font-size: 15px; border-width: 3px; }
+.cd.red, .hud-light.red { background: #d93025; }
+.cd.amber, .hud-light.amber { background: #f29900; color: #1b1f24; }
+.cd.green, .hud-light.green { background: #1e8e3e; }
+
+/* The big "current light" panel in the map's bottom-left corner (top is used by the banner) */
+#lightHud {
+  position: fixed; bottom: 24px; left: calc(360px + 16px); z-index: 1000; display: flex; gap: 10px; align-items: center;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 12px;
+  padding: 8px 12px; box-shadow: 0 6px 24px rgba(0,0,0,.2);
+}
+#lightHud[hidden] { display: none; }
+.hud-light { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; color: #fff; font: 700 20px/1 system-ui, sans-serif; }
+#lightHud .what { font-weight: 600; }
+#lightHud .note { font-size: 11px; color: var(--muted); }
+.setting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; }
+#closeAhead { margin-top: 8px; width: 100%; }
 .route .sig { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .car { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--accent); }
 
@@ -132,4 +155,5 @@ button.icon { padding: 6px 8px; line-height: 1; }
   #map { height: 55vh; grid-row: 1; }
   #panel { grid-row: 2; border-right: 0; padding: 12px 16px; overflow: visible; }
   #banner { left: 50%; }
+  #lightHud { bottom: calc(45vh + 12px); left: 12px; }
 }
