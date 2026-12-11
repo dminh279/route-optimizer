@@ -2,126 +2,238 @@
    FILE: public/js/motion.js                LAYER: Screen (browser code), pure logic
 
    IN PLAIN ENGLISH
-   How the pretend car moves along a route, second by second:
-     - it drives each piece of road in that piece's driving time (from live traffic);
-     - when it reaches a traffic light's stop line it looks at the (simulated)
-       light: GREEN → drives straight through; RED or AMBER → stops and waits
-       until the light turns green, then drives on;
-     - when it reaches a CLOSED road (a barrier on the route) it stops in front
-       of it and stays there, until drive.js gives it a new route that is open.
-   It keeps its own clock (seconds, like Date.now() / 1000) that runs at the
-   simulation speed, so every light's countdown matches what the car sees.
+   How the pretend car moves, using simple real-world driving physics.
+   Every 0.1 s of simulated time it decides how fast it MAY go, then speeds
+   up or slows down towards that, never faster than a real car can:
 
-   This file never touches the page or the map, so it can be tested on its own
-   (see test/motion.test.js). drive.js uses it; main.js shows what it reports.
+     The speed it may go is the LOWEST of:
+       - your top speed (the "Top speed" slider)
+       - the live traffic speed on this stretch of road
+       - a safe speed for the next bend: the sharper the bend, the slower
+         (tight junction turns ≈ 20 km/h; gentle curves barely matter).
+         It brakes for the bend BEFORE it gets there.
+       - zero at a red light's stop line, or in front of a closed road:
+         it brakes smoothly so it stops exactly there.
+
+     Speeding up: strongest from a standstill, gentler as it gets faster, so
+       on a long straight the speed builds up progressively.
+     Slowing down: comfortable braking, planned ahead. Harder braking only if
+       something appears suddenly (e.g. a road closed right in front).
+
+   Traffic lights: when a light ahead is red or amber, the car plans to stop at
+   its line. If it turns green first, the car simply carries on. Once the car
+   is too close to stop comfortably on a green light, it commits and drives
+   through (like a real driver at an amber light).
+
+   It keeps its own clock (seconds, like Date.now() / 1000) that runs at the
+   playback speed, so every light's countdown matches what the car sees.
+   This file never touches the page or the map, so it is tested on its own
+   (test/signals.test.js, test/closures.test.js, test/physics.test.js).
    ============================================================================ */
 
 import { signalState } from '../../shared/signalTiming.js';
 
-/**
- * Starts a car at the beginning of `route` (as sent by /api/routes or /api/reroute)
- * with its clock at `clock` seconds.
- */
-export function createMotion(route, clock) {
-  const { segTimes, dist, coords } = route;
-  // Each light, plus WHEN within its piece the car reaches the stop line (stopT, seconds).
-  const stops = (route.signals || []).map(s => ({
-    ...s,
-    stopT: dist[s.segIndex] > 0 ? segTimes[s.segIndex] * Math.min(1, s.alongM / dist[s.segIndex]) : 0,
-  }));
+// The car's abilities. Typical values for a normal car driven comfortably.
+export const PHYSICS = {
+  accelMax: 2.5,        // m/s² when pulling away (0 → 50 km/h in about 6–7 s)
+  accelFadeAt: 50,      // m/s (180 km/h): acceleration fades towards this speed, so it builds up gradually
+  brakeComfort: 2.5,    // m/s² planned braking for bends, lights and closures
+  brakeMax: 6,          // m/s² hard braking, only if something appears suddenly
+  lateralMax: 3,        // m/s² sideways force allowed in a bend (~0.3 g): sets the safe bend speed
+  minBendSpeed: 2.8,    // m/s (10 km/h): even U-turns are taken at least this fast
+  turnSpreadM: 40,      // a corner's turn happens within at most this many metres (a 90° junction turn ≈ 30 km/h)
+  stopGapM: 1,          // stop this far before a stop line / closure
+  behindM: 3,           // a light/closure more than this far behind the car is ignored (e.g. after a reroute)
+  stepS: 0.1,           // physics step, in seconds of simulated time
+};
 
-  // The first closed road on the route (if any), and when within its piece the car must stop.
+/** Safe speed (m/s) for turning `angle` radians over `lengthM` metres: v = √(lateral grip × radius). */
+export function bendSpeed(angle, lengthM) {
+  if (angle < 0.05) return Infinity;            // under ~3°: practically straight
+  const radius = Math.max(lengthM, 1) / angle;  // the bend's radius if the turn is spread over lengthM
+  return Math.max(PHYSICS.minBendSpeed, Math.sqrt(PHYSICS.lateralMax * radius));
+}
+
+/**
+ * Starts a car on `route` (as sent by /api/routes or /api/reroute) with its clock at `clock`
+ * seconds. options: { topSpeedKmh, speed (m/s, the car's current speed, e.g. after a reroute) }.
+ */
+export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0 } = {}) {
+  const { segTimes, dist, coords } = route;
+  const n = dist.length;
+
+  // --- Distances along the route: cum[i] = metres from the start to the start of piece i.
+  const cum = [0];
+  for (let i = 0; i < n; i++) cum.push(cum[i] + dist[i]);
+  const total = cum[n];
+
+  // --- Traffic speed of each piece (m/s), from the live driving time the server gave us.
+  const trafficSpeed = dist.map((d, i) => (segTimes[i] > 0 ? d / segTimes[i] : Infinity));
+
+  // --- How sharply the road turns at each corner point (radians), and over how long.
+  const heading = [];
+  for (let i = 0; i < n; i++) {
+    const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
+    const dx = (lon2 - lon1) * Math.cos((lat1 * Math.PI) / 180), dy = lat2 - lat1;
+    heading.push(dist[i] > 0.5 ? Math.atan2(dx, dy) : heading[i - 1] ?? 0);
+  }
+  const turn = new Array(n + 1).fill(0); // turn[i] = turn at the point between piece i-1 and piece i
+  for (let i = 1; i < n; i++) {
+    let a = Math.abs(heading[i] - heading[i - 1]);
+    if (a > Math.PI) a = 2 * Math.PI - a;
+    turn[i] = a;
+  }
+
+  // --- Stop lines (lights) and the first closure, as distances along the route.
+  const stops = (route.signals || []).map(s => ({ ...s, at: cum[s.segIndex] + Math.min(s.alongM, dist[s.segIndex] || 0) }));
   const b = (route.barriers || [])[0];
-  const barrier = b ? { ...b, stopT: dist[b.segIndex] > 0 ? segTimes[b.segIndex] * Math.min(1, b.alongM / dist[b.segIndex]) : 0 } : null;
+  const barrier = b ? { ...b, at: cum[b.segIndex] + Math.min(b.alongM, dist[b.segIndex] || 0) } : null;
 
   const m = {
     clock,
-    seg: 0,          // which piece of road the car is on
-    t: 0,            // seconds driven on that piece
-    next: 0,         // index (in stops) of the next light not yet passed
-    holdUntil: null, // while stopped at a red light: the clock time it turns green
-    atBarrier: false, // stopped in front of a closed road
+    s: 0,              // metres driven along this route
+    v: Math.max(0, speed), // speed, m/s
+    seg: 0,            // which piece the car is on
+    next: 0,           // index (in stops) of the next light not yet passed
+    committed: false,  // too close to stop at the next (green/amber) light: drive through
+    stoppedAtLight: false,
+    atBarrier: false,
+    reason: 'starting',
     stopsMade: 0,
     waitedS: 0,
+    top: topSpeedKmh / 3.6,
   };
-  const atEnd = () => m.seg >= segTimes.length;
+
+  // --- The "speed plan" at each corner point: the most the car may be doing when it gets there,
+  // so it can still slow down in time for every bend further on (worked out backwards from the end).
+  let cornerLimit, cornerWhy;
+  function planCorners() {
+    cornerLimit = new Array(n + 1);
+    cornerWhy = new Array(n + 1);
+    for (let i = 0; i <= n; i++) {
+      const lenAround = Math.min(((dist[i - 1] || 0) + (dist[i] || 0)) / 2, PHYSICS.turnSpreadM);
+      const bend = i > 0 && i < n ? bendSpeed(turn[i], lenAround) : Infinity;
+      const traffic = Math.min(trafficSpeed[i - 1] ?? Infinity, trafficSpeed[i] ?? Infinity);
+      const options = [[m.top, 'top speed'], [bend, 'slowing for a bend'], [traffic, 'traffic']];
+      if (i === n) options.push([0, 'arriving']);
+      [cornerLimit[i], cornerWhy[i]] = options.reduce((lo, o) => (o[0] < lo[0] ? o : lo));
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const reachable = Math.sqrt(cornerLimit[i + 1] ** 2 + 2 * PHYSICS.brakeComfort * dist[i]);
+      if (reachable < cornerLimit[i]) { cornerLimit[i] = reachable; cornerWhy[i] = cornerWhy[i + 1]; }
+    }
+  }
+  planCorners();
+
+  const atEnd = () => m.s >= total - 0.01;
+  const brakingDistance = v => (v * v) / (2 * PHYSICS.brakeComfort);
+  const speedToStopIn = metres => Math.sqrt(2 * PHYSICS.brakeComfort * Math.max(0, metres));
+
+  const barrierAheadOfCar = () => barrier && barrier.at - PHYSICS.stopGapM - m.s > -PHYSICS.behindM;
+
+  /** The speed the car may go right now, and why (the lowest limit wins). */
+  function allowedSpeed() {
+    const i = m.seg, intoPiece = m.s - cum[i];
+    // Lights clearly behind us (e.g. the route was just replaced) don't count.
+    while (stops[m.next] && stops[m.next].at - PHYSICS.stopGapM - m.s < -PHYSICS.behindM) { m.next++; m.committed = false; m.stoppedAtLight = false; }
+    const limits = [
+      [m.top, 'top speed'],
+      [trafficSpeed[i], 'traffic'],
+      // what still lets us slow down in time for the next corner (and everything after it)
+      [Math.sqrt(cornerLimit[i + 1] ** 2 + 2 * PHYSICS.brakeComfort * Math.max(0, dist[i] - intoPiece)), cornerWhy[i + 1]],
+    ];
+    if (barrierAheadOfCar()) limits.push([speedToStopIn(barrier.at - PHYSICS.stopGapM - m.s), 'braking: road closed ahead']);
+    const light = stops[m.next];
+    if (light && !m.committed) {
+      const gap = light.at - PHYSICS.stopGapM - m.s;
+      const state = signalState(light.plan, light.axis, m.clock);
+      if (state.color === 'green') {
+        // Close enough that stopping would be uncomfortable: commit to driving through.
+        if (gap <= brakingDistance(m.v) + 2) m.committed = true;
+      } else if (gap < brakingDistance(m.v) * 0.5 && m.v > 3) {
+        m.committed = true; // amber/red caught us far too close to stop safely: go through (rare)
+      } else {
+        limits.push([speedToStopIn(gap), state.color === 'red' ? 'braking for a red light' : 'braking for an amber light']);
+      }
+    }
+    return limits.reduce((lo, l) => (l[0] < lo[0] ? l : lo));
+  }
+
+  /** One physics step of dt seconds. */
+  function step(dt) {
+    const [allowed, why] = allowedSpeed();
+    const accel = PHYSICS.accelMax * Math.max(0.1, 1 - m.v / PHYSICS.accelFadeAt);
+    if (m.v < allowed) { m.v = Math.min(allowed, m.v + accel * dt); m.reason = allowed - m.v > 0.3 ? 'speeding up' : why; }
+    else { m.v = Math.max(allowed, m.v - PHYSICS.brakeMax * dt); m.reason = why; }
+
+    // Never roll past a place we must stop at.
+    let limitS = total;
+    if (barrierAheadOfCar()) limitS = Math.min(limitS, barrier.at - PHYSICS.stopGapM);
+    const light = stops[m.next];
+    if (light && !m.committed) limitS = Math.min(limitS, light.at - PHYSICS.stopGapM);
+    const before = m.s;
+    m.s = Math.min(m.s + m.v * dt, Math.max(limitS, before));
+    if (m.s >= limitS - 0.05 && limitS < total) m.v = 0; // reached a place we must stop at
+    m.clock += dt;
+
+    // Stopped at a red light / a closure?
+    m.atBarrier = Boolean(barrierAheadOfCar() && m.v === 0 && m.s >= barrier.at - PHYSICS.stopGapM - 0.1);
+    const atLightLine = light && !m.committed && m.v === 0 && m.s >= light.at - PHYSICS.stopGapM - 0.1;
+    if (atLightLine) {
+      if (!m.stoppedAtLight) { m.stopsMade++; m.stoppedAtLight = true; }
+      m.waitedS += dt;
+      m.reason = 'stopped at a red light';
+    }
+    if (m.atBarrier) m.reason = 'stopped: road closed ahead';
+
+    // Passed the light's line? Then the next light becomes the one to watch.
+    while (stops[m.next] && m.s >= stops[m.next].at - PHYSICS.stopGapM + 0.01 && (m.committed || m.v > 0)) {
+      m.next++; m.committed = false; m.stoppedAtLight = false;
+    }
+    while (m.seg < n - 1 && m.s >= cum[m.seg + 1]) m.seg++;
+  }
 
   /** Moves the car forward by `seconds` of simulated time. */
   function advance(seconds) {
     while (seconds > 1e-9 && !atEnd()) {
-      // 0) Stopped at a closed road: time passes, the car cannot go on.
-      if (m.atBarrier) { m.clock += seconds; return; }
-
-      // A) Waiting at a red light: time passes, the car does not move.
-      if (m.holdUntil !== null) {
-        const w = Math.min(seconds, m.holdUntil - m.clock);
-        m.clock += w; m.waitedS += w; seconds -= w;
-        if (m.clock >= m.holdUntil - 1e-6) { m.holdUntil = null; m.next++; } // green: go
-        continue;
-      }
-      // B) Driving: go to the next stop line on this piece, or else to the end of the piece.
-      const stop = stops[m.next];
-      if (stop && (stop.segIndex < m.seg || (stop.segIndex === m.seg && stop.stopT < m.t - 1e-6))) { m.next++; continue; } // already behind us
-      const stopHere = stop && stop.segIndex === m.seg ? stop : null;
-      const barrierHere = barrier && barrier.segIndex === m.seg && barrier.stopT >= m.t - 1e-6 ? barrier : null;
-      const target = Math.min(stopHere ? stopHere.stopT : Infinity, barrierHere ? barrierHere.stopT : Infinity, segTimes[m.seg]);
-      const step = Math.min(seconds, Math.max(0, target - m.t));
-      m.t += step; m.clock += step; seconds -= step;
-      if (m.t < target - 1e-9) continue;
-
-      if (barrierHere && target === barrierHere.stopT) {
-        m.atBarrier = true; // D) a closed road: stop here for good (until a new route arrives)
-      } else if (stopHere && target === stopHere.stopT) {
-        // C) At a stop line: look at the light.
-        const light = signalState(stopHere.plan, stopHere.axis, m.clock);
-        if (light.color === 'green') m.next++;
-        else { m.holdUntil = m.clock + light.secondsToGreen; m.stopsMade++; }
-      } else {
-        m.seg++; m.t = 0; // next piece
-      }
+      const dt = Math.min(PHYSICS.stepS, seconds);
+      step(dt);
+      seconds -= dt;
     }
+    if (atEnd()) { m.s = total; m.v = 0; m.clock += seconds > 0 ? seconds : 0; }
   }
 
-  /** Where the car is now, its speed, and whether it is waiting at a light. */
+  /** The point `metres` along the route as { lat, lon }. */
+  function pointAt(metres) {
+    const target = Math.min(Math.max(metres, 0), total);
+    let i = Math.min(m.seg, n - 1);
+    while (i > 0 && cum[i] > target) i--;
+    while (i < n - 1 && cum[i + 1] < target) i++;
+    const f = dist[i] > 0 ? (target - cum[i]) / dist[i] : 0;
+    const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
+    return { lat: lat1 + (lat2 - lat1) * f, lon: lon1 + (lon2 - lon1) * f };
+  }
+
+  /** Where the car is, how fast, why that speed, and whether it is stopped at a light/closure. */
   function position() {
-    if (atEnd()) { const [lon, lat] = coords[coords.length - 1]; return { lat, lon, speedKmh: 0, waiting: false }; }
-    const T = segTimes[m.seg];
-    const f = T > 0 ? Math.min(1, m.t / T) : 0;
-    const [lon1, lat1] = coords[m.seg], [lon2, lat2] = coords[m.seg + 1];
-    const waiting = m.holdUntil !== null || m.atBarrier;
-    return {
-      lat: lat1 + (lat2 - lat1) * f,
-      lon: lon1 + (lon2 - lon1) * f,
-      speedKmh: waiting || T <= 0 ? 0 : (dist[m.seg] / T) * 3.6,
-      waiting,
-      blocked: m.atBarrier,
-    };
-  }
-
-  /** Metres from the car to a point `alongM` metres into piece `segIndex` (ahead of the car). */
-  function metresTo({ segIndex, alongM }) {
-    const T = segTimes[m.seg];
-    const doneOnPiece = T > 0 ? (m.t / T) * dist[m.seg] : 0;
-    if (segIndex === m.seg) return Math.max(0, alongM - doneOnPiece);
-    let metres = dist[m.seg] - doneOnPiece;
-    for (let i = m.seg + 1; i < segIndex; i++) metres += dist[i];
-    return metres + alongM;
+    const p = pointAt(m.s);
+    const waiting = m.v === 0 && !atEnd() && (m.atBarrier || m.stoppedAtLight);
+    return { ...p, speedKmh: m.v * 3.6, reason: m.reason, waiting, blocked: m.atBarrier };
   }
 
   /** The closed road ahead on this route: { label, distanceM, reportId } or null. */
   function barrierAhead() {
-    if (!barrier || atEnd()) return null;
-    return { label: barrier.label, reportId: barrier.reportId, distanceM: m.atBarrier ? 0 : metresTo(barrier) };
+    if (!barrierAheadOfCar() || atEnd()) return null;
+    return { label: barrier.label, reportId: barrier.reportId, distanceM: Math.max(0, barrier.at - PHYSICS.stopGapM - m.s) };
   }
 
   /** The light the car is stopped at, or the next one within lookaheadM: { light, state, distanceM, waiting } or null. */
   function currentLight(lookaheadM = 400) {
     if (atEnd() || m.atBarrier || m.next >= stops.length) return null;
     const light = stops[m.next];
-    const waiting = m.holdUntil !== null;
-    const distanceM = waiting ? 0 : metresTo(light);
+    const distanceM = Math.max(0, light.at - PHYSICS.stopGapM - m.s);
     if (distanceM > lookaheadM) return null;
-    return { light, state: signalState(light.plan, light.axis, m.clock), distanceM, waiting };
+    return { light, state: signalState(light.plan, light.axis, m.clock), distanceM, waiting: m.stoppedAtLight && m.v === 0 };
   }
 
   /** Every light still ahead, with its state right now: [{ light, state }]. */
@@ -129,45 +241,42 @@ export function createMotion(route, clock) {
     return stops.slice(m.next).map(light => ({ light, state: signalState(light.plan, light.axis, m.clock) }));
   }
 
-  /** Expected seconds to arrive: driving left + average waits at lights still ahead (+ the current red). */
+  /** Rough seconds to arrive: the rest of the road at the speed it allows, plus average waits at lights ahead. */
   function secondsLeft() {
     if (atEnd()) return 0;
-    if (barrier) return Infinity; // a closed road ahead: can't say until a way around is found
-    let s = segTimes[m.seg] - m.t;
-    for (let i = m.seg + 1; i < segTimes.length; i++) s += segTimes[i];
-    for (let k = m.next; k < stops.length; k++) s += stops[k].expectedWaitS || 0;
-    if (m.holdUntil !== null) s += m.holdUntil - m.clock - (stops[m.next]?.expectedWaitS || 0);
-    return s;
+    if (barrierAheadOfCar()) return Infinity; // a closed road ahead: can't say until a way around is found
+    let t = 0;
+    for (let i = m.seg; i < n; i++) {
+      const metres = i === m.seg ? cum[i + 1] - m.s : dist[i];
+      t += metres / Math.max(1.5, Math.min(m.top, trafficSpeed[i], Math.max(cornerLimit[i], cornerLimit[i + 1], 1.5)));
+    }
+    for (let k = m.next; k < stops.length; k++) t += stops[k].expectedWaitS || 0;
+    return t;
   }
 
   /** The route still ahead, starting exactly at the car, in the server's route shape (for /api/reroute). */
   function routeAhead() {
-    const pos = position(), i = m.seg, T = segTimes[i];
-    const left = T > 0 ? Math.max(0, 1 - m.t / T) : 0;
+    const i = m.seg, p = pointAt(m.s);
+    const left = dist[i] > 0 ? Math.max(0, (cum[i + 1] - m.s) / dist[i]) : 0;
     return {
-      coords: [[pos.lon, pos.lat], ...coords.slice(i + 1)],
+      coords: [[p.lon, p.lat], ...coords.slice(i + 1)],
       dist: [dist[i] * left, ...dist.slice(i + 1)],
       dur: [route.dur[i] * left, ...route.dur.slice(i + 1)],
     };
   }
 
   /** The point on the route `metres` ahead of the car (or the destination if the route ends first). */
-  function pointAhead(metres) {
-    const T = segTimes[m.seg];
-    let i = m.seg;
-    let along = (T > 0 ? m.t / T : 0) * (dist[i] || 0) + metres; // metres from the start of piece i
-    while (i < dist.length - 1 && along > dist[i]) { along -= dist[i]; i++; }
-    if (i >= dist.length) { const [lon, lat] = coords[coords.length - 1]; return { lat, lon }; }
-    const f = dist[i] > 0 ? Math.min(1, along / dist[i]) : 0;
-    const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
-    return { lat: lat1 + (lat2 - lat1) * f, lon: lon1 + (lon2 - lon1) * f };
-  }
+  const pointAhead = metres => pointAt(m.s + metres);
+
+  /** Change the top speed (the slider); the speed plan for bends is worked out again. */
+  function setTopSpeed(kmh) { m.top = Math.max(5, kmh) / 3.6; planCorners(); }
 
   return {
-    advance, position, currentLight, lightsAhead, secondsLeft, routeAhead, pointAhead, barrierAhead,
+    advance, position, currentLight, lightsAhead, secondsLeft, routeAhead, pointAhead, barrierAhead, setTopSpeed,
     atEnd,
     get clock() { return m.clock; },
     get segment() { return m.seg; },
+    get speed() { return m.v; },
     get stats() { return { stopsMade: m.stopsMade, waitedS: m.waitedS }; },
   };
 }

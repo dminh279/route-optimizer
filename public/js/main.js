@@ -234,13 +234,11 @@ const drive = createDriveSimulator({
   onMove: (pos, info) => {
     state.carPos = pos;
     mapView.moveCar(pos.lat, pos.lon, { follow: $('followCar').checked });
-    const now = pos.blocked ? '⛔ stopped: road closed ahead'
-      : pos.waiting ? `${info.light?.state.color === 'amber' ? '🟠' : '🔴'} stopped at a light`
-        : `${Math.round(pos.speedKmh)} km/h`;
     const left = Number.isFinite(info.leftS)
       ? `about ${Math.round(info.leftS / 60)} min to go`
       : `closed road ${info.barrier?.distanceM ? `in ${Math.round(info.barrier.distanceM)} m` : 'here'}: waiting for a way through`;
-    panel.setDriveInfo(`${info.speedup}× · ${now} · driven ${Math.round(info.elapsedS / 60)} min · ${left}`);
+    panel.setDriveInfo(`${info.speedup}× playback · driven ${Math.round(info.elapsedS / 60)} min · ${left}`);
+    panel.showSpeedo(pos.speedKmh, Number($('topSpeed').value), pos.reason);
     showDrivingLights(info.light, info.lightsAhead);
     // "Nearby only": keep the traffic area centred on the car.
     const movedFar = state.areaCenter && distanceM(pos, state.areaCenter) > NEARBY_MOVE_REFRESH_M;
@@ -277,6 +275,7 @@ function stopDrive() {
   mapView.removeCar();
   mapView.showLightCountdowns([]);
   panel.showLightHud(null);
+  panel.showSpeedo(null);
   panel.setDriving(false);
   panel.hideBanner();
   showTripPoints(); // unlocks the pins
@@ -345,14 +344,26 @@ setInterval(showRouteLightsIdle, 1000);
 // PART 4c: Settings, remembered in this browser (localStorage; works without it too).
 // ---------------------------------------------------------------------------
 const SETTINGS_KEY = 'rerouteSG.settings';
-const settings = { lightDisplay: 'current' };
+const settings = { lightDisplay: 'current', topSpeedKmh: 70 };
 try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}')); } catch { /* storage blocked: use defaults */ }
+const saveSettings = () => { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* not saved, still works now */ } };
+
 $('lightDisplay').value = settings.lightDisplay;
 $('lightDisplay').onchange = e => {
   settings.lightDisplay = e.target.value;
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* not saved, still works now */ }
+  saveSettings();
   showRouteLightsIdle();
 };
+
+// Top-speed slider: the fastest the driver will go. Works while driving (the car eases to the new speed).
+function applyTopSpeed(kmh) {
+  $('topSpeedValue').textContent = `${kmh} km/h`;
+  drive.setTopSpeed(kmh);
+}
+$('topSpeed').value = settings.topSpeedKmh;
+applyTopSpeed(Number($('topSpeed').value));
+$('topSpeed').oninput = e => applyTopSpeed(Number(e.target.value));
+$('topSpeed').onchange = e => { settings.topSpeedKmh = Number(e.target.value); saveSettings(); };
 
 // ---------------------------------------------------------------------------
 // PART 5: Driver reports.

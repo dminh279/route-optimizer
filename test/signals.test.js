@@ -53,37 +53,42 @@ const route = {
   signals: [{ segIndex: 2, alongM: 0, lat: 1.30, lon: 103.801, axis: 0, plan: crossroads, expectedWaitS: expectedWaitS(crossroads) }],
 };
 
-test('on GREEN the car drives straight through the light', () => {
-  const car = createMotion(route, 0);   // reaches the light at t = 10 s: green (0–40 s)
-  car.advance(10.5);
-  assert.equal(car.position().waiting, false);
-  car.advance(30);
+// The car starts standing still, speeds up to the traffic speed (36 km/h) and reaches the
+// light (stop line at 99 m) after roughly 12 s.
+
+test('on GREEN the car drives straight through the light without stopping', () => {
+  const car = createMotion(route, 0, { topSpeedKmh: 100 }); // arrives ~12 s: green (0–40 s)
+  car.advance(60);
   assert.ok(car.atEnd());
-  assert.deepEqual(car.stats, { stopsMade: 0, waitedS: 0 });
+  assert.equal(car.stats.stopsMade, 0);
 });
 
-test('on RED the car stops at the line, counts down, and goes when it turns green', () => {
-  const car = createMotion(route, 50);  // reaches the light at clock 60: red until 100
-  car.advance(10.5);
+test('on RED the car brakes, stops AT the line, waits until green, then pulls away', () => {
+  const car = createMotion(route, 45, { topSpeedKmh: 100 }); // arrives ~clock 57: red until 100
+  car.advance(25);                                           // clock 70: stopped, still red
   const here = car.currentLight();
   assert.equal(car.position().waiting, true);
   assert.equal(here.state.color, 'red');
-  assert.equal(Math.ceil(here.state.secondsToGreen), 40);
+  assert.ok(here.distanceM < 0.2, `stopped ${here.distanceM} m before the line`);
   const stoppedAt = car.position();
-  car.advance(30);                       // still red: hasn't moved
+  car.advance(25);                                           // clock 95: still red, hasn't moved
   assert.deepEqual(car.position(), stoppedAt);
-  car.advance(10);                       // green at clock 100: drives on
+  car.advance(6);                                            // green at clock 100: moving again
   assert.equal(car.position().waiting, false);
-  car.advance(20);
+  assert.ok(car.position().speedKmh > 0);
+  car.advance(40);
   assert.ok(car.atEnd());
   assert.equal(car.stats.stopsMade, 1);
-  assert.ok(Math.abs(car.stats.waitedS - 40) < 1e-6);
+  assert.ok(car.stats.waitedS > 35 && car.stats.waitedS < 50, `waited ${car.stats.waitedS} s`);
 });
 
 test('the car tells how far the next light is, and where a point ahead is', () => {
-  const car = createMotion(route, 0);
-  car.advance(2.5);                      // 25 m along
-  assert.ok(Math.abs(car.currentLight().distanceM - 75) < 1e-6);
-  const p = car.pointAhead(100);          // 125 m along
-  assert.ok(Math.abs(p.lon - 103.80125) < 1e-9);
+  const car = createMotion(route, 0, { topSpeedKmh: 100 });
+  assert.ok(Math.abs(car.currentLight().distanceM - 99) < 1e-6); // the stop line is 1 m before the light
+  car.advance(5);
+  const left = car.currentLight().distanceM;
+  const travelled = 99 - left;
+  assert.ok(travelled > 15 && travelled < 40, `travelled ${travelled} m in 5 s from standstill`);
+  const here = car.pointAhead(0);
+  assert.ok(Math.abs(here.lon - (103.800 + travelled * 0.00001)) < 1e-7); // 50 m per 0.0005° in this test road
 });

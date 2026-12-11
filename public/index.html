@@ -79,8 +79,8 @@
       <div id="routes"></div>
       <div class="row drive">
         <button id="driveBtn" type="button">▶ Simulate drive</button>
-        <label class="small">Speed
-          <select id="simSpeed" aria-label="Simulation speed (can be changed while driving)">
+        <label class="small" title="How fast the simulation runs (not the car's speed)">Playback
+          <select id="simSpeed" aria-label="Playback speed of the simulation (can be changed while driving)">
             <option value="1">1× real time</option>
             <option value="5">5×</option>
             <option value="15">15×</option>
@@ -90,11 +90,19 @@
           </select>
         </label>
       </div>
+      <!-- The driver's top speed. The car still slows for bends, traffic and lights. -->
+      <label class="slider" for="topSpeed">
+        <span>Top speed <b id="topSpeedValue">70 km/h</b></span>
+        <input type="range" id="topSpeed" min="20" max="110" step="5" value="70" aria-describedby="topSpeedHint">
+      </label>
+      <p class="hint small" id="topSpeedHint">The car never goes faster than this, the live traffic, or what the next bend allows.</p>
       <div class="row small">
         <label><input type="checkbox" id="autoReroute" checked> Auto-reroute</label>
         <label><input type="checkbox" id="followCar" checked> Follow car</label>
       </div>
       <div id="driveInfo" class="hint"></div>
+      <!-- Live speedometer while driving: speed and the reason for it (filled in by panel.js) -->
+      <div id="speedo" hidden></div>
       <!-- Only while driving: simulate the road breaking down in front of you -->
       <button id="closeAhead" class="ghost" type="button" hidden title="Puts a road closure on your route about 1.5 km ahead of the car">⛔ Close the road ahead</button>
     </section>

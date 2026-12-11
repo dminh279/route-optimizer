@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-67 tests check, among other things:
+73 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -52,6 +52,7 @@ npm test
 - simulated lights go green → amber → red with correct countdowns, crossing directions never both get green, and the average-wait formula matches random arrivals
 - the car drives through on green, stops on red, waits exactly until green, and reports how far the next light is
 - closures block routes, the planner searches around them, "no way through" is reported when it can't, a single closure can be lifted, and the car stops in front of a closure
+- driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
 - bad input is rejected, and `.env` can't be downloaded
 
 ### Try it by hand (about 10 minutes)
@@ -62,7 +63,9 @@ npm test
 5. **Pick on the map:** click **📍** next to **To**, then click anywhere on the map. The field changes to "Near <road name>" and the routes update. You can also drag the A or B pin.
 6. **Nearby only:** choose **Nearby only, 3 km**. A dashed circle appears around A, and the download drops to about **5–20 KB**.
 7. **Drive:** click **▶ Simulate drive**. With **Follow car** ticked, the map keeps the car in the middle. The circle follows it, and the status box's road count changes. Each route card shows how many traffic lights it passes, and the chosen route has 🚦 dots.
-   - Change **Speed** (1× = real time … 120×) while driving: the car speeds up or slows down at once.
+   - **Playback** (1× = real time … 120×) changes how fast the *simulation* runs.
+   - **Top speed** (the slider, 20–110 km/h) changes how fast the *driver* is willing to go. Move it while driving and the car eases to the new speed.
+   - Watch the **speedometer** under the drive buttons. The car pulls away gradually ("Speeding up"), slows down *before* sharp turns ("Slowing for a bend"), keeps to the traffic ("Keeping to the traffic speed"), and brakes smoothly to a stop at red lights.
    - Drag the map: **Follow car** unticks itself. Tick it again to jump back to the car.
 8. **Traffic lights (simulated timings):**
    - As the car nears a light, a coloured bubble with a countdown appears on it, and a big panel in the bottom-left of the map shows e.g. **"Red light in 120 m · turns green in 23 s"**.
@@ -111,7 +114,7 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 18 | `public/js/main.js` | The page's conductor: connects clicks, server, map and sidebar |
 | 19 | `public/js/mapView.js`, `panel.js` | Drawing the map / the sidebar |
 | 20 | `public/js/drive.js` | The pretend drive: speed control, live rerouting |
-| 20b | `public/js/motion.js` | How the car moves: drives each piece, stops at red lights, goes on green |
+| 20b | `public/js/motion.js` | The car's driving physics: speeding up, slowing for bends, braking for red lights and closures (its constants are in `PHYSICS` at the top) |
 | 21 | `public/js/api.js`, `util.js` | Talking to the server; small helpers |
 | 22 | `test/*.test.js` | The automated tests, each named in plain English |
 
