@@ -6,18 +6,29 @@
    "hazards". Each hazard says where it is, how close a route has to pass
    for it to matter, and how many seconds of delay it costs.
 
-   Sources today: LTA traffic incidents, PUB flood alerts, and driver reports.
-   A future source (for example traffic messages from a car's OBU) only needs
-   to produce the same hazard shape. The rest of the app needs no changes.
+   Sources today: LTA traffic incidents, PUB flood alerts, faulty traffic
+   lights, and driver reports. A future source (for example traffic messages
+   from a car's OBU) only needs to produce the same hazard shape. The rest of
+   the app needs no changes.
 
    HAZARD SHAPE
-   { source: 'incident' | 'flood' | 'report', type, label, lat, lon, radiusM, delayS, detail }
+   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail }
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
 
-export function collectHazards({ incidents = [], floods = [], reports = [] }) {
+export function collectHazards({ incidents = [], floods = [], faultyLights = [], reports = [] }) {
   const hazards = [];
+
+  // Faulty traffic lights (blackout / flashing yellow): the junction becomes slow.
+  for (const l of faultyLights) {
+    hazards.push({
+      source: 'faultyLight', type: l.type, label: `Traffic light ${l.type.toLowerCase()}`, lat: l.lat, lon: l.lon,
+      radiusM: SETTINGS.faultyLightRadiusM,
+      delayS: SETTINGS.faultyLightDelayS[l.type] ?? SETTINGS.defaultFaultyLightDelayS,
+      detail: l.message,
+    });
+  }
 
   // LTA traffic incidents: delay depends on the incident type.
   for (const i of incidents) {

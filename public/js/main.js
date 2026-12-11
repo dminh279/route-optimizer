@@ -41,7 +41,11 @@ const state = {
   carPos: null,        // the pretend car's position while driving
 };
 
-const mapView = createMapView('map', { onMapClick });
+const mapView = createMapView('map', {
+  onMapClick,
+  // Dragging the map while driving pauses "Follow car" (tick it again to jump back to the car).
+  onUserMove: () => { if (drive.isDriving() && $('followCar').checked) $('followCar').checked = false; },
+});
 
 // ---------------------------------------------------------------------------
 // PART 1: Traffic data: load it, draw it, keep it fresh.
@@ -211,8 +215,9 @@ const drive = createDriveSimulator({
   api,
   onMove: (pos, info) => {
     state.carPos = pos;
-    mapView.moveCar(pos.lat, pos.lon);
-    panel.setDriveInfo(`Simulated ${info.speedup}x · driven ${Math.round(info.elapsedS / 60)} min · about ${Math.round(info.leftS / 60)} min to go`);
+    mapView.moveCar(pos.lat, pos.lon, { follow: $('followCar').checked });
+    const now = pos.waiting ? '🚦 waiting at a traffic light' : `${Math.round(pos.speedKmh)} km/h`;
+    panel.setDriveInfo(`${info.speedup}× · ${now} · driven ${Math.round(info.elapsedS / 60)} min · about ${Math.round(info.leftS / 60)} min to go`);
     // "Nearby only": keep the traffic area centred on the car.
     const movedFar = state.areaCenter && distanceM(pos, state.areaCenter) > NEARBY_MOVE_REFRESH_M;
     if (state.area === 'nearby' && movedFar && Date.now() - state.areaFetchedAt > NEARBY_MIN_GAP_MS) {
@@ -254,6 +259,13 @@ function stopDrive() {
 
 $('driveBtn').onclick = () => (drive.isDriving() ? stopDrive() : startDrive());
 
+// Playback speed: can be changed before or during a drive.
+drive.setSpeedup($('simSpeed').value);
+$('simSpeed').onchange = e => drive.setSpeedup(e.target.value);
+
+// Ticking "Follow car" again jumps straight back to the car.
+$('followCar').onchange = e => { if (e.target.checked && state.carPos) mapView.centreOn(state.carPos.lat, state.carPos.lon); };
+
 // ---------------------------------------------------------------------------
 // PART 5: Driver reports.
 // ---------------------------------------------------------------------------
@@ -274,7 +286,7 @@ $('repClear').onclick = async () => {
 // ---------------------------------------------------------------------------
 // PART 6: Layer checkboxes.
 // ---------------------------------------------------------------------------
-for (const [id, layer] of [['lyRoads', 'roads'], ['lyIncidents', 'incidents'], ['lyFloods', 'floods'], ['lyReports', 'reports']]) {
+for (const [id, layer] of [['lyRoads', 'roads'], ['lyIncidents', 'incidents'], ['lyFloods', 'floods'], ['lyReports', 'reports'], ['lyLights', 'lights']]) {
   $(id).onchange = e => mapView.setLayerVisible(layer, e.target.checked);
 }
 

@@ -26,5 +26,7 @@ export function createDemoSource() {
     async speedBands() { return []; },  // no fake speeds: routes use the routing engine's normal times
     async incidents() { return DEMO_INCIDENTS; },
     async floods() { return DEMO_FLOODS; },
+    async faultyLights() { return []; },
+    async signalHeads() { return []; }, // the traffic-light map needs a DataMall key
   };
 }

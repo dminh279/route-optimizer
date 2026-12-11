@@ -71,9 +71,12 @@ Everything passed between layers uses these simple objects:
 | **Flood** | `lat, lon, radiusKm, headline, description, severity, expires` | `adapters/datamall.js` |
 | **Report** | `id, kind ('jam' \| 'flood'), lat, lon, createdAt` | `services/reportStore.js` |
 | **Hazard** | `source, type, label, lat, lon, radiusM, delayS, detail` | `core/hazards.js` (from incidents + floods + reports) |
+| **FaultyLight** | `alarmId, nodeId, type ('Blackout' \| 'Flashing Yellow'), lat, lon, maintenance, message` | `adapters/datamall.js` |
+| **SignalHead** | `lat, lon` (one traffic-light head) | `adapters/datamall.js` (from the TrafficLight map layer) |
+| **Junction** | `lat, lon, heads` (signal heads grouped within 40 m) | `core/junctions.js` |
 | **Place** | `name, address, lat, lon` | `adapters/nominatim.js` |
 | **Route** | `coords [[lon,lat]…], dist [m per piece], dur [s per piece]` | `adapters/osrm.js` |
-| **ScoredRoute** | Route + `segTimes, segBands, hits, summary {lengthM, freeFlowS, withTrafficS, hazardDelayS, totalS}` | `core/scoring.js` |
+| **ScoredRoute** | Route + `segTimes, segWaits, segBands, signals, hits, summary {lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS}` | `core/scoring.js` |
 
 ---
 
@@ -99,8 +102,15 @@ Everything passed between layers uses these simple objects:
 - **Nearby only** (`GET /api/traffic?near=lat,lon&radiusKm=3`): every trusted road within 3 km of the car, or of A when not driving, at all speeds. Typically 7–20 KB. It re-centres when the car is 1.5 km from the centre.
 - Either way, **route decisions use the whole island on the server**. Nearby only changes what the device downloads and draws.
 
+### Traffic lights
+- **Where they come from:** once a day, `datamall.js` downloads LTA's *TrafficLight* map layer. It asks DataMall for a 15-minute download link, fetches a ~1.6 MB zip, reads the shapefile with `lib/zip.js` + `lib/shapefile.js`, and converts SVY21 to lat/lon with `core/svy21.js`. That gives **45,093 signal heads**, which `core/junctions.js` groups into **~4,000 junctions**.
+- **In route timing (`core/scoring.js`):** a junction counts if the route passes within 25 m, except on expressways (no lights there, and it avoids flyovers over junctions). Where the road has **no** live LTA speed, an expected **20 s wait** is added (Webster's average delay for a ~120 s cycle with ~40% green). Where it **has** live speed, the wait is already in the measured speed, so nothing is added: no double counting.
+- **Faulty lights** (live, every 2 min) become hazards: a blackout costs 3 min, flashing yellow 2 min.
+- **On the map:** junction dots in the nearby view, 🚦 dots along the chosen route, and framed 🚦 icons for faulty lights everywhere.
+- **Not available from LTA:** live signal timing (when a light turns green). The 20 s is an average, not a prediction.
+
 ### Rerouting while driving
-1. `public/js/drive.js` moves the car along the route. About every 15 s (and right away when traffic or reports change), it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
+1. `public/js/drive.js` moves the car along the route at the chosen playback speed (1×–120×, changeable while driving), stopping for the expected wait at traffic lights. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
 2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic, plans fresh routes from the car's position, and says **switch** only if the best new route saves at least 1 minute. It also gives the reason ("avoids Accident").
 3. The page switches straight away (with "Auto-reroute" ticked) or asks you first.
 
@@ -116,6 +126,8 @@ These choices come straight from the two LTA guides and from the live data we pu
 | Speed bands = **143,787 road links** (288 pages, ~4 s to download) | Live data | Downloaded once per 5 min **on the server**. The browser only gets ~11,000 links worth drawing, or just its 3 km area. |
 | DataMall **ignores `$filter`**, so it cannot send "only nearby" or "only expressways" | Tested live | The server must download everything. Saving happens between server and device (nearby view + gzip). |
 | DataMall replies are gzip-compressed: one page is 102.8 KB raw → 9.7 KB sent | Tested live | A full refresh costs ~2.8 MB, only while someone uses the app. Our own replies are gzip-compressed too. |
+| Traffic lights: Faulty Traffic Lights (live, SVY21 X/Y) and the TrafficLight map layer (zipped shapefile, SVY21, 45,093 heads) | DataMall guide 2.14, 2.22, Annex E; tested live | Own zip/shapefile readers and SVY21 converter (no packages). Checked: converted junctions sit a median 2.5 m from LTA road links. |
+| No live signal timing anywhere in DataMall | DataMall guide | Lights add an average expected wait, only where live speed is unknown |
 | OneMap (Singapore's official map) search now needs an account token | Tested live (HTTP 401) | Place search uses Nominatim (OpenStreetMap) and follows its rules: ≤1 request/s, search on Enter (no search-as-you-type), results cached |
 | Update frequency: speed bands 5 min, incidents 2 min, floods 3 min | DataMall guide | `trafficService` refreshes each feed on that schedule (`settings.refreshMinutes`) |
 | LTA renames fields between versions (Band → SpeedBand, RoadID → EventID, v2/v3/v4 URLs) | DataMall guide, change log | All LTA field names are in one adapter file |
@@ -169,6 +181,7 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 
 - **OSRM picks candidate routes using normal-traffic speeds.** Live traffic only re-ranks them (section 7).
 - **The OSRM demo server is for testing only.** It is rate-limited and may be slow or refuse requests. Use your own for anything serious.
+- **Traffic-light waits are averages.** A route through a junction on a non-expressway flyover may count a light it doesn't actually stop at.
 - **Nominatim's free service allows about 1 search per second**, and its coverage of building names is less complete than OneMap's.
 - **Incidents have no direction field.** An incident on the other side of an expressway (within 30 m) is still counted. The direction is only in the message text ("towards Tuas"), which we don't read yet.
 - **Delay values are estimates** (`incidentDelayS` in `settings.js`), not measured.

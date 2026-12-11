@@ -79,7 +79,20 @@
       <div id="routes"></div>
       <div class="row drive">
         <button id="driveBtn" type="button">▶ Simulate drive</button>
-        <label class="small"><input type="checkbox" id="autoReroute" checked> Auto-reroute</label>
+        <label class="small">Speed
+          <select id="simSpeed" aria-label="Simulation speed (can be changed while driving)">
+            <option value="1">1× real time</option>
+            <option value="5">5×</option>
+            <option value="15">15×</option>
+            <option value="30" selected>30×</option>
+            <option value="60">60×</option>
+            <option value="120">120×</option>
+          </select>
+        </label>
+      </div>
+      <div class="row small">
+        <label><input type="checkbox" id="autoReroute" checked> Auto-reroute</label>
+        <label><input type="checkbox" id="followCar" checked> Follow car</label>
       </div>
       <div id="driveInfo" class="hint"></div>
     </section>
@@ -111,6 +124,7 @@
       <label><input type="checkbox" id="lyIncidents" checked> Incidents</label>
       <label><input type="checkbox" id="lyFloods" checked> Flood alerts</label>
       <label><input type="checkbox" id="lyReports" checked> Driver reports</label>
+      <label><input type="checkbox" id="lyLights" checked> Traffic lights <span class="hint small">(nearby view; faulty ones always)</span></label>
       <div class="legend">
         <span><i style="background:var(--b1)"></i>&lt;20 km/h</span>
         <span><i style="background:var(--b3)"></i>20–39</span>

@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-43 tests check, among other things:
+52 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -47,6 +47,8 @@ npm test
 - the nearby view only sends what is near the point
 - clicked points are named after the nearest road
 - big replies are compressed
+- Singapore grid (SVY21) positions convert correctly, LTA's zipped traffic-light map is read, and signal heads group into junctions
+- traffic lights add waiting time only where there is no live speed, and never on expressways; faulty lights become hazards
 - bad input is rejected, and `.env` can't be downloaded
 
 ### Try it by hand (about 10 minutes)
@@ -56,7 +58,9 @@ npm test
 4. **Search:** type `Changi Airport` in **From** and press **Enter**, then pick a result. Type the postal code `238801` in **To**, press Enter, and pick it. Routes appear with times and any hazards passed.
 5. **Pick on the map:** click **📍** next to **To**, then click anywhere on the map. The field changes to "Near <road name>" and the routes update. You can also drag the A or B pin.
 6. **Nearby only:** choose **Nearby only, 3 km**. A dashed circle appears around A, and the download drops to about **5–20 KB**.
-7. **Drive:** click **▶ Simulate drive**. The dot drives, and the circle follows it (the road count in the status box changes).
+7. **Drive:** click **▶ Simulate drive**. With **Follow car** ticked, the map keeps the car in the middle. The circle follows it, and the status box's road count changes. The drive line shows the car's speed (e.g. "42 km/h"), or **"🚦 waiting at a traffic light"** when it stops. Each route card shows how many traffic lights it passes, and the chosen route has 🚦 dots.
+   - Change **Speed** (1× = real time … 120×) while driving: the car speeds up or slows down at once.
+   - Drag the map: **Follow car** unticks itself. Tick it again to jump back to the car.
 8. **Reroute:** while driving, click **🌊 Flood**, then click the route **ahead** of the dot. Within a few seconds you should see **"↪ Rerouted: saves … min, avoids Reported flood."**
 9. Untick **Auto-reroute** and repeat step 8. This time it asks **Switch / Keep**.
 10. Click **Clear reports** when done.
@@ -76,7 +80,9 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 5 | `server/core/scoring.js` | How long a route really takes right now |
 | 6 | `server/core/speedIndex.js` | Finds the LTA road link under each piece of a route |
 | 6b | `server/core/linkGrid.js` | The "street directory" behind nearby lookups and road names |
-| 7 | `server/core/hazards.js` | Turns incidents, floods and reports into "hazards" with a delay |
+| 7 | `server/core/hazards.js` | Turns incidents, floods, faulty lights and reports into "hazards" with a delay |
+| 7b | `server/core/junctions.js` | Groups traffic-light heads into junctions |
+| 7c | `server/core/svy21.js` | Converts Singapore's map grid (SVY21) to latitude/longitude |
 | 8 | `server/core/geo.js` | Distance and direction maths |
 | 9 | `server/adapters/datamall.js` | Talks to LTA DataMall and converts its records |
 | 10 | `server/adapters/osrm.js` | Talks to the routing engine |
@@ -87,10 +93,10 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 14 | `server/services/keyService.js` | Checks and saves your DataMall key |
 | 15 | `server/http/api.js` | The list of things the page can ask the server |
 | 16 | `server/app.js`, `server/http/*.js` | The web server, input checks, sending files |
-| 17 | `server/config.js`, `server/lib/*.js` | Reading `.env`, the cache, error types |
+| 17 | `server/config.js`, `server/lib/*.js` | Reading `.env`, the cache, error types, reading zip and shapefile (map) files |
 | 18 | `public/js/main.js` | The page's conductor: connects clicks, server, map and sidebar |
 | 19 | `public/js/mapView.js`, `panel.js` | Drawing the map / the sidebar |
-| 20 | `public/js/drive.js` | The pretend drive and live rerouting |
+| 20 | `public/js/drive.js` | The pretend drive: speed control, stopping at lights, live rerouting |
 | 21 | `public/js/api.js`, `util.js` | Talking to the server; small helpers |
 | 22 | `test/*.test.js` | The automated tests, each named in plain English |
 

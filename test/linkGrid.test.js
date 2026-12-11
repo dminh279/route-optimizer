@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { buildLinkGrid } from '../server/core/linkGrid.js';
 import { buildSpeedIndex } from '../server/core/speedIndex.js';
 import { selectNearby } from '../server/services/trafficService.js';
+import { buildJunctionIndex } from '../server/core/junctions.js';
 import { makeLink } from './helpers.js';
 
 // Three east-west roads: one at the centre, one ~1.1 km north, one ~11 km north.
@@ -29,6 +30,8 @@ test('selectNearby(): only roads, incidents and reports near the centre are sent
     speed: { index: buildSpeedIndex([centre, north1k, far, small]) },
     incidents: [{ type: 'Accident', lat: 1.3001, lon: 103.8, message: 'near' }, { type: 'Accident', lat: 1.40, lon: 103.8, message: 'far' }],
     floods: [{ lat: 1.4, lon: 103.8, radiusKm: 0.05 }],
+    faultyLights: [{ type: 'Blackout', lat: 1.3002, lon: 103.8, message: 'near' }, { type: 'Blackout', lat: 1.41, lon: 103.8, message: 'far' }],
+    signals: { index: buildJunctionIndex([{ lat: 1.3003, lon: 103.8004, heads: 6 }, { lat: 1.38, lon: 103.8, heads: 4 }]) },
   };
   const reports = [{ kind: 'jam', lat: 1.301, lon: 103.8 }, { kind: 'jam', lat: 1.42, lon: 103.8 }];
   const n = selectNearby({ snap, reports, center: { lat: 1.30, lon: 103.8005 }, radiusM: 3000 });
@@ -36,4 +39,6 @@ test('selectNearby(): only roads, incidents and reports near the centre are sent
   assert.deepEqual(n.incidents.map(i => i.message), ['near']);
   assert.equal(n.floods.length, 0);
   assert.equal(n.reports.length, 1);
+  assert.deepEqual(n.faultyLights.map(l => l.message), ['near']);
+  assert.deepEqual(n.junctions, [[1.3003, 103.8004, 6]]); // [lat, lon, signal heads]
 });
