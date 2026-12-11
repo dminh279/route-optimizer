@@ -31,11 +31,11 @@ import { parsePoint, parseRoute } from './util.js';
 const NEARBY_RADIUS_KM = { min: 0.5, max: 5, default: 3 };
 
 export function createApi({ traffic, reports, engine, keys, geocoder }) {
-  // Gathers what the Brain needs: the speed lookup + every current hazard.
+  // Gathers what the Brain needs: the speed lookup, traffic-light junctions, and every current hazard.
   async function currentTraffic() {
     const snap = await traffic.snapshot();
-    const hazards = collectHazards({ incidents: snap.incidents, floods: snap.floods, reports: reports.list() });
-    return { speedIndex: snap.speed.index, hazards };
+    const hazards = collectHazards({ incidents: snap.incidents, floods: snap.floods, faultyLights: snap.faultyLights, reports: reports.list() });
+    return { speedIndex: snap.speed.index, junctions: snap.signals.index, hazards };
   }
 
   return {
@@ -53,6 +53,9 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
           roadLinksDrawnIslandWide: snap.speed.roadsToDraw.length,
           incidents: snap.incidents.length,
           floods: snap.floods.length,
+          trafficLightHeads: snap.signals.headCount,
+          trafficLightJunctions: snap.signals.junctions.length,
+          faultyTrafficLights: snap.faultyLights.length,
           reports: reports.list().length,
         },
         errors: snap.errors,
@@ -75,10 +78,11 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
         return { ...base, area: { type: 'nearby', center, radiusKm: km }, ...nearby };
       }
 
-      // Whole-island view.
+      // Whole-island view (traffic-light junctions only in the nearby view: 4,000 icons would clutter the map).
       return {
         ...base, area: { type: 'island' },
-        roads: snap.speed.roadsToDraw, incidents: snap.incidents, floods: snap.floods, reports: reports.list(),
+        roads: snap.speed.roadsToDraw, incidents: snap.incidents, floods: snap.floods,
+        faultyLights: snap.faultyLights, junctions: [], reports: reports.list(),
       };
     },
 
@@ -140,10 +144,13 @@ function toRouteView(route) {
     dist: route.dist.map(r1),
     dur: route.dur.map(r1),
     segTimes: route.segTimes.map(r1),
+    segWaits: route.segWaits,
     segBands: route.segBands,
+    signals: route.signals.map(g => ({ segIndex: g.segIndex, lat: g.lat, lon: g.lon, waitS: g.waitS })),
     detour: Boolean(route.detour),
     summary: {
       lengthM: Math.round(s.lengthM), freeFlowS: Math.round(s.freeFlowS), withTrafficS: Math.round(s.withTrafficS),
+      signalCount: s.signalCount, signalWaitS: Math.round(s.signalWaitS),
       hazardDelayS: Math.round(s.hazardDelayS), totalS: Math.round(s.totalS),
     },
     hits: route.hits.map(h => ({ source: h.source, type: h.type, label: h.label, lat: h.lat, lon: h.lon, delayS: h.delayS, detail: h.detail, segIndex: h.segIndex })),

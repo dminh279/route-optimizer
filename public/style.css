@@ -123,6 +123,8 @@ button.icon { padding: 6px 8px; line-height: 1; }
 :root[data-theme="dark"] .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.4); }
 .leaflet-popup-content { font-size: 13px; }
 .mk { font-size: 18px; line-height: 1; text-align: center; filter: drop-shadow(0 1px 1px rgba(0,0,0,.5)); }
+.mk.faulty { border: 2px solid var(--bad); border-radius: 6px; background: var(--panel); padding: 1px; }
+.route .sig { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .car { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--accent); }
 
 @media (max-width: 760px) {

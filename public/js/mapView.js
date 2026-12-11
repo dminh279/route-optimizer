@@ -8,7 +8,8 @@
      incidents  accident / roadwork / breakdown icons
      floods     blue circles for PUB flood alerts
      reports    jams and floods reported by drivers
-     routes     the route choices (chosen one in colour, others grey)
+     lights     traffic-light junctions (nearby view) and faulty lights (always)
+     routes     the route choices (chosen one in colour, others grey; 🚦 dots on the chosen one)
      trip       the A and B pins (draggable)
      area       the dashed circle of the "Nearby only" traffic view
    This file only draws. It never decides anything: main.js tells it what to show.
@@ -18,7 +19,7 @@ import { escapeHtml, bandColor, bandRange, cssVar } from './util.js';
 
 const SINGAPORE_CENTRE = [1.3521, 103.8198];
 
-export function createMapView(elementId, { onMapClick }) {
+export function createMapView(elementId, { onMapClick, onUserMove }) {
   // --- The base map ----------------------------------------------------------
   const map = L.map(elementId, { preferCanvas: true }).setView(SINGAPORE_CENTRE, 12);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -26,6 +27,7 @@ export function createMapView(elementId, { onMapClick }) {
     attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
   }).addTo(map);
   map.on('click', e => onMapClick(e.latlng.lat, e.latlng.lng));
+  map.on('dragstart', () => onUserMove?.()); // the user grabbed the map (used to pause "Follow car")
 
   // Drawing thousands of road lines is much faster on a single "canvas" than as separate page elements.
   const canvas = L.canvas({ padding: 0.3 });
@@ -34,6 +36,7 @@ export function createMapView(elementId, { onMapClick }) {
     incidents: L.layerGroup().addTo(map),
     floods: L.layerGroup().addTo(map),
     reports: L.layerGroup().addTo(map),
+    lights: L.layerGroup().addTo(map),
     routes: L.layerGroup().addTo(map),
     trip: L.layerGroup().addTo(map),
     area: L.layerGroup().addTo(map),
@@ -45,17 +48,30 @@ export function createMapView(elementId, { onMapClick }) {
   const carIcon = L.divIcon({ className: '', html: '<div class="car"></div>', iconSize: [22, 22], iconAnchor: [11, 11] });
   const incidentEmoji = type =>
     /accident/i.test(type) ? '💥' : /road block/i.test(type) ? '⛔' : /roadwork/i.test(type) ? '🚧'
-      : /heavy/i.test(type) ? '🚦' : /breakdown/i.test(type) ? '🛻' : '⚠️';
+      : /heavy/i.test(type) ? '🐢' : /breakdown/i.test(type) ? '🛻' : '⚠️';
+  const lightDot = { renderer: canvas, radius: 4, color: '#1b1f24', weight: 1.5, fillColor: '#f2c94c', fillOpacity: 1 };
 
   let car = null;
   const toLatLngs = coords => coords.map(([lon, lat]) => [lat, lon]);
 
   return {
-    /** Draws road speeds, incidents and flood alerts from /api/traffic. */
-    drawTraffic({ roads = [], incidents = [], floods = [] }) {
+    /** Draws road speeds, incidents, flood alerts and traffic lights from /api/traffic. */
+    drawTraffic({ roads = [], incidents = [], floods = [], junctions = [], faultyLights = [] }) {
       layers.roads.clearLayers();
       layers.incidents.clearLayers();
       layers.floods.clearLayers();
+      layers.lights.clearLayers();
+
+      // Traffic-light junctions: small yellow dots. Each row: [lat, lon, numberOfSignalHeads]
+      for (const [lat, lon, heads] of junctions) {
+        L.circleMarker([lat, lon], lightDot).bindTooltip(`🚦 Traffic lights (${heads} signal heads)`).addTo(layers.lights);
+      }
+      // Faulty lights (live): a framed 🚦 icon with LTA's message.
+      for (const l of faultyLights) {
+        L.marker([l.lat, l.lon], { icon: L.divIcon({ className: '', html: '<div class="mk faulty">🚦</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) })
+          .bindPopup(`<b>Faulty traffic light: ${escapeHtml(l.type)}</b>${l.maintenance ? ' (scheduled maintenance)' : ''}<br>${escapeHtml(l.message)}`)
+          .addTo(layers.lights);
+      }
 
       // Each road row: [startLat, startLon, endLat, endLon, band, category, roadName]
       for (const [lat1, lon1, lat2, lon2, band, category, name] of roads) {
@@ -139,26 +155,41 @@ export function createMapView(elementId, { onMapClick }) {
         if (!band || band >= 7) continue; // only highlight the slow parts
         L.polyline(toLatLngs([r.coords[i], r.coords[i + 1]]), { color: bandColor(band), weight: 5 }).addTo(layers.routes);
       }
+      // Traffic lights still ahead on the chosen route.
+      for (const s of r.signals || []) {
+        if (s.segIndex < fromSegment) continue;
+        L.circleMarker([s.lat, s.lon], { ...lightDot, radius: 5 })
+          .bindTooltip(s.waitS ? `🚦 Traffic lights: about ${s.waitS} s expected wait` : '🚦 Traffic lights (waiting time already in the live speed)')
+          .addTo(layers.routes);
+      }
       if (fit) map.fitBounds(L.latLngBounds(toLatLngs(r.coords)), { padding: [40, 40] });
     },
 
     clearRoutes() { layers.routes.clearLayers(); },
 
-    /** The moving car during a simulated drive. */
-    moveCar(lat, lon) {
+    /**
+     * The moving car during a simulated drive.
+     * follow = true keeps the map centred on the car (smoothly, every move);
+     * otherwise the map only moves when the car is about to leave the screen.
+     */
+    moveCar(lat, lon, { follow = false } = {}) {
       if (!car) {
         car = L.marker([lat, lon], { icon: carIcon, zIndexOffset: 1000 }).addTo(map);
-        map.setView([lat, lon], 15);
+        map.setView([lat, lon], Math.max(map.getZoom(), 16));
       }
       car.setLatLng([lat, lon]);
-      if (!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
+      if (follow) map.panTo([lat, lon], { animate: true, duration: 0.2, easeLinearity: 1, noMoveStart: true });
+      else if (!map.getBounds().pad(-0.2).contains([lat, lon])) map.panTo([lat, lon]);
     },
+
+    /** Jump to the car and zoom in (used when "Follow car" is switched back on). */
+    centreOn(lat, lon) { map.setView([lat, lon], Math.max(map.getZoom(), 16)); },
     removeCar() {
       if (car) map.removeLayer(car);
       car = null;
     },
 
-    /** Shows or hides one layer: 'roads' | 'incidents' | 'floods' | 'reports'. */
+    /** Shows or hides one layer: 'roads' | 'incidents' | 'floods' | 'reports' | 'lights'. */
     setLayerVisible(name, visible) {
       if (visible) map.addLayer(layers[name]); else map.removeLayer(layers[name]);
     },

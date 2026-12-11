@@ -58,6 +58,7 @@ server.listen(config.port, config.host, async () => {
   console.log(`Routing engine: ${config.routingUrl}`);
   // Start downloading traffic now, so the first page load is quick.
   const snap = await traffic.snapshot();
-  console.log(`Traffic loaded: ${snap.speed.count} road links, ${snap.incidents.length} incidents, ${snap.floods.length} flood alerts.`);
+  console.log(`Traffic loaded: ${snap.speed.count} road links, ${snap.incidents.length} incidents, ${snap.floods.length} flood alerts, `
+    + `${snap.signals.junctions.length} traffic-light junctions (${snap.faultyLights.length} faulty).`);
   snap.errors.forEach(e => console.warn('  Problem:', e));
 });

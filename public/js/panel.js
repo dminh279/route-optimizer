@@ -110,6 +110,7 @@ export function showRoutes(routes, selectedIndex, onSelect) {
         ${i === 0 ? '<span class="tag">FASTEST NOW</span>' : `<span class="meta">+${formatMinutes(s.totalS - best)}</span>`}
       </div>
       <div class="meta">${formatKm(s.lengthM)} · empty roads ${formatMinutes(s.freeFlowS)}${trafficDelay >= 30 ? ` · traffic +${formatMinutes(trafficDelay)}` : ''}${r.detour ? ' · detour' : ''}</div>
+      ${s.signalCount ? `<div class="sig">🚦 ${s.signalCount} traffic light${s.signalCount === 1 ? '' : 's'}${s.signalWaitS >= 30 ? ` (+${formatMinutes(s.signalWaitS)} waiting)` : ''}</div>` : ''}
       ${r.hits.length ? `<div class="haz">Passes: ${escapeHtml(hazards)} (+${formatMinutes(s.hazardDelayS)})</div>` : ''}
     </div>`;
   }).join('');

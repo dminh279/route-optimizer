@@ -61,6 +61,21 @@ export const SETTINGS = {
   },
   reportLifetimeMin: 60,  // reports disappear after an hour
 
+  // --- Traffic lights -----------------------------------------------------------
+  signals: {
+    groupWithinM: 40,        // signal heads within 40 m of each other belong to one junction
+    onRouteWithinM: 25,      // a junction is "on the route" if the route passes within 25 m
+    // Expected wait per signalised junction. Webster's classic formula for the average
+    // delay at a fixed-time light, with a typical ~120 s cycle and ~40% green, gives
+    // ~20 s. Only added where LTA live speeds are NOT known: where they are known,
+    // the measured speed already includes time spent at lights.
+    averageWaitS: 20,
+  },
+  // Faulty lights (live from DataMall). Type codes from the guide: 2 = Blackout, 13 = Flashing Yellow.
+  faultyLightDelayS: { 'Blackout': 180, 'Flashing Yellow': 120 },
+  defaultFaultyLightDelayS: 120,
+  faultyLightRadiusM: 40,
+
   // --- Choosing and switching routes -------------------------------------------
   alternatives: 3,                 // how many alternative routes to ask the routing engine for
   detourWhenDelayAtLeastS: 300,    // look for detours if the best route hits a hazard costing 5+ min
@@ -69,7 +84,8 @@ export const SETTINGS = {
   rerouteMinSavingS: 60,           // switch only if the new route saves at least 1 minute
 
   // --- How often each DataMall feed is refreshed (matches the guide's update frequency)
-  refreshMinutes: { speedBands: 5, incidents: 2, floods: 3 },
+  // (traffic light map: once a day, because LTA updates that layer only occasionally)
+  refreshMinutes: { speedBands: 5, incidents: 2, floods: 3, faultyLights: 2, trafficLightMap: 24 * 60 },
 
   // Requests outside this box are rejected (it covers mainland Singapore and nearby islands).
   singaporeBounds: { minLat: 1.13, maxLat: 1.48, minLon: 103.55, maxLon: 104.1 },

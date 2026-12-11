@@ -4,7 +4,9 @@
    IN PLAIN ENGLISH
    Keeps a fresh "snapshot" of Singapore's traffic in memory:
      - speed bands (refreshed every 5 min), incidents (every 2 min),
-       flood alerts (every 3 min), matching how often LTA updates them
+       flood alerts (every 3 min), faulty traffic lights (every 2 min),
+       matching how often LTA updates them
+     - the map of all traffic lights (once a day), grouped into junctions
      - the speed lookup (core/speedIndex.js), rebuilt when speed bands refresh
      - a road-name directory of ALL links, to name a point you click on the map
      - a slimmed-down list of roads worth drawing for the whole island:
@@ -23,6 +25,7 @@
 import { SETTINGS } from '../core/settings.js';
 import { buildSpeedIndex } from '../core/speedIndex.js';
 import { buildLinkGrid } from '../core/linkGrid.js';
+import { groupIntoJunctions, buildJunctionIndex } from '../core/junctions.js';
 import { distanceM } from '../core/geo.js';
 import { createCache } from '../lib/cache.js';
 
@@ -31,6 +34,7 @@ const minutes = m => m * 60_000;
 export function createTrafficService({ getSource }) {
   let source = getSource();
   const emptySpeed = { count: 0, index: buildSpeedIndex([]), names: buildLinkGrid([]), roadsToDraw: [] };
+  const emptySignals = { headCount: 0, junctions: [], index: buildJunctionIndex([]) };
 
   // One cache per DataMall feed, each with its own refresh time.
   const feeds = {
@@ -40,7 +44,15 @@ export function createTrafficService({ getSource }) {
     }),
     incidents: createCache(minutes(SETTINGS.refreshMinutes.incidents), () => source.incidents()),
     floods: createCache(minutes(SETTINGS.refreshMinutes.floods), () => source.floods()),
+    faultyLights: createCache(minutes(SETTINGS.refreshMinutes.faultyLights), () => source.faultyLights()),
+    // The map of all traffic lights changes rarely: download once a day, group heads into junctions.
+    signals: createCache(minutes(SETTINGS.refreshMinutes.trafficLightMap), async () => {
+      const heads = await source.signalHeads();
+      const junctions = groupIntoJunctions(heads);
+      return { headCount: heads.length, junctions, index: buildJunctionIndex(junctions) };
+    }),
   };
+  const liveFeeds = [feeds.speed, feeds.incidents, feeds.floods, feeds.faultyLights];
 
   return {
     /**
@@ -52,16 +64,18 @@ export function createTrafficService({ getSource }) {
       const safely = (cache, name, fallback) =>
         cache.get().catch(e => { errors.push(`${name}: ${e.message}`); return fallback; });
 
-      const [speed, incidents, floods] = await Promise.all([
+      const [speed, incidents, floods, faultyLights, signals] = await Promise.all([
         safely(feeds.speed, 'Speed bands', emptySpeed),
         safely(feeds.incidents, 'Incidents', []),
         safely(feeds.floods, 'Flood alerts', []),
+        safely(feeds.faultyLights, 'Faulty traffic lights', []),
+        safely(feeds.signals, 'Traffic light map', emptySignals),
       ]);
-      const times = Object.values(feeds).map(f => f.loadedAt()).filter(Boolean);
+      const times = liveFeeds.map(f => f.loadedAt()).filter(Boolean);
       return {
         mode: source.mode,
-        updatedAt: times.length ? new Date(Math.min(...times)).toISOString() : null, // age of the oldest feed
-        speed, incidents, floods, errors,
+        updatedAt: times.length ? new Date(Math.min(...times)).toISOString() : null, // age of the oldest live feed
+        speed, incidents, floods, faultyLights, signals, errors,
       };
     },
 
@@ -104,6 +118,9 @@ export function selectNearby({ snap, reports, center, radiusM }) {
     roads: snap.speed.index.within(center.lat, center.lon, radiusM).map(toRoadRow),
     incidents: snap.incidents.filter(i => near(i)),
     floods: snap.floods.filter(f => near(f, f.radiusKm * 1000)),
+    faultyLights: snap.faultyLights.filter(l => near(l)),
+    // Traffic-light junctions as compact rows: [lat, lon, numberOfSignalHeads]
+    junctions: snap.signals.index.within(center.lat, center.lon, radiusM).map(j => [round6(j.lat), round6(j.lon), j.heads]),
     reports: reports.filter(r => near(r)),
   };
 }

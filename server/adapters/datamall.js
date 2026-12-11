@@ -14,12 +14,20 @@
    When that happens, only this file needs fixing.
 
    SHAPES PRODUCED
-   RoadSpeed: { id, roadName, category, band, speedKmh, startLat, startLon, endLat, endLon }
-   Incident:  { type, lat, lon, message }
-   Flood:     { lat, lon, radiusKm, headline, description, severity, expires }
+   RoadSpeed:   { id, roadName, category, band, speedKmh, startLat, startLon, endLat, endLon }
+   Incident:    { type, lat, lon, message }
+   Flood:       { lat, lon, radiusKm, headline, description, severity, expires }
+   FaultyLight: { alarmId, nodeId, type, lat, lon, maintenance, startDate, endDate, message }
+   SignalHead:  { lat, lon }   (one traffic-light head; core/junctions.js groups them)
    ============================================================================ */
 
+import { svy21ToLatLon } from '../core/svy21.js';
+import { inSingapore } from '../core/geo.js';
+import { readZip } from '../lib/zip.js';
+import { readShapefilePoints } from '../lib/shapefile.js';
+
 const BASE_URL = 'https://datamall2.mytransport.sg/ltaodataservice';
+const MAX_LAYER_BYTES = 50_000_000; // refuse surprisingly large map-layer downloads
 const PAGE_SIZE = 500;
 
 /**
@@ -61,6 +69,25 @@ export function createDataMallSource({ key, fetchImpl = fetch, parallelPages = 8
     async speedBands() { return (await getAll('v4/TrafficSpeedBands')).map(parseSpeedBand).filter(Boolean); },
     async incidents() { return (await getAll('TrafficIncidents')).map(parseIncident).filter(Boolean); },
     async floods() { return parseFloodAlerts(await getPage('PubFloodAlerts')); },
+    async faultyLights() { return (await getAll('v2/FaultyTrafficLights')).map(parseFaultyLight).filter(Boolean); },
+
+    /**
+     * Every traffic-light head in Singapore, from the "TrafficLight" geospatial layer.
+     * DataMall replies with a download link (valid 15 min) to a .zip holding a shapefile
+     * in SVY21 coordinates. We unzip it in memory, read the points and convert them.
+     */
+    async signalHeads() {
+      const reply = await getPage('GeospatialWholeIsland?ID=TrafficLight');
+      const link = reply.value?.[0]?.Link;
+      if (!link) throw new Error('DataMall gave no download link for the TrafficLight layer');
+      const res = await fetchImpl(link, { signal: AbortSignal.timeout(60000) }); // no key needed for this link
+      if (!res.ok) throw new Error(`TrafficLight layer download replied HTTP ${res.status}`);
+      const zip = Buffer.from(await res.arrayBuffer());
+      if (zip.length > MAX_LAYER_BYTES) throw new Error('TrafficLight layer is unexpectedly large');
+      const shp = readZip(zip).find(e => /\.shp$/i.test(e.name));
+      if (!shp) throw new Error('TrafficLight layer has no .shp file');
+      return readShapefilePoints(shp.read()).map(p => svy21ToLatLon(p.x, p.y)).filter(inSingapore);
+    },
   };
 }
 
@@ -104,6 +131,26 @@ export function parseSpeedBand(row) {
 export function parseIncident(row) {
   const i = { type: row.Type || 'Miscellaneous', lat: toNumber(row.Latitude), lon: toNumber(row.Longitude), message: row.Message || '' };
   return Number.isFinite(i.lat) && Number.isFinite(i.lon) ? i : null;
+}
+
+/**
+ * Faulty Traffic Lights record → FaultyLight.
+ * The guide: Type 2 = Blackout, 13 = Flashing Yellow; EndDate is empty unless it is
+ * scheduled maintenance; X/YCoordinate are SVY21 metres (converted to lat/lon here).
+ */
+const FAULT_TYPES = { 2: 'Blackout', 13: 'Flashing Yellow' };
+export function parseFaultyLight(row) {
+  const easting = toNumber(row.XCoordinate), northing = toNumber(row.YCoordinate);
+  if (!Number.isFinite(easting) || !Number.isFinite(northing)) return null;
+  const p = svy21ToLatLon(easting, northing);
+  if (!inSingapore(p)) return null;
+  return {
+    alarmId: row.AlarmID || '', nodeId: String(row.NodeID ?? ''),
+    type: FAULT_TYPES[toNumber(row.Type)] || `Fault type ${row.Type}`,
+    lat: p.lat, lon: p.lon,
+    maintenance: Boolean(row.EndDate), startDate: row.StartDate || '', endDate: row.EndDate || '',
+    message: row.Message || '',
+  };
 }
 
 /**

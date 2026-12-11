@@ -21,6 +21,9 @@ const source = {
     makeLink({ from: [1.3530, 103.9440], to: [1.3530, 103.9460], band: 3, category: 2, roadName: 'TAMPINES AVENUE 5' }),
     makeLink({ from: [1.2900, 103.8500], to: [1.2900, 103.8520], band: 2, category: 2, roadName: 'CITY ROAD' }),
   ],
+  // Three signal heads of one junction, halfway along the straight test route (fakeEngine draws straight lines).
+  signalHeads: async () => [{ lat: 1.32850, lon: 103.88840 }, { lat: 1.32855, lon: 103.88845 }, { lat: 1.32845, lon: 103.88835 }],
+  faultyLights: async () => [{ alarmId: 'A1', nodeId: '1', type: 'Blackout', lat: 1.3531, lon: 103.9451, maintenance: false, message: 'Blackout near Tampines' }],
 };
 const fakeGeocoder = {
   name: 'fake search',
@@ -59,6 +62,19 @@ test('POST /api/routes returns scored routes', async () => {
   assert.ok(routes.length >= 1);
   assert.ok(routes[0].summary.totalS > 0);
   assert.equal(routes[0].segTimes.length, routes[0].coords.length - 1);
+});
+
+test('routes count the traffic lights they pass and pass faulty lights as hazards', async () => {
+  const { routes } = await (await post('/api/routes', { from, to })).json();
+  const r = routes[0];
+  assert.equal(r.summary.signalCount, 1);
+  assert.equal(r.summary.signalWaitS, 20);
+  assert.equal(r.segWaits.reduce((a, b) => a + b, 0), 20);
+  assert.ok(r.hits.some(h => h.label === 'Traffic light blackout'));
+  const s = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(s.counts.trafficLightHeads, 3);
+  assert.equal(s.counts.trafficLightJunctions, 1);
+  assert.equal(s.counts.faultyTrafficLights, 1);
 });
 
 test('POST /api/routes rejects points outside Singapore (400)', async () => {
