@@ -133,6 +133,30 @@ export function setDriving(on) {
   if (on) showRoutesMessage('Driving the selected route. Traffic is rechecked as you go.');
 }
 
+// --- Speedometer: the car's speed, a bar up to the top speed, and WHY it drives that fast --------
+const REASON_TEXT = {
+  'starting': 'Starting off',
+  'speeding up': 'Speeding up',
+  'top speed': 'At your top speed',
+  'traffic': 'Keeping to the traffic speed',
+  'slowing for a bend': 'Slowing for a bend',
+  'braking for a red light': 'Braking for a red light',
+  'braking for an amber light': 'Braking for an amber light',
+  'stopped at a red light': 'Stopped at a red light',
+  'braking: road closed ahead': 'Braking: road closed ahead',
+  'stopped: road closed ahead': 'Stopped: road closed ahead',
+  'arriving': 'Slowing down to arrive',
+};
+export function showSpeedo(speedKmh, topKmh, reason) {
+  const box = $('speedo');
+  if (speedKmh === null) { box.hidden = true; return; }
+  const pct = Math.min(100, (speedKmh / topKmh) * 100);
+  box.innerHTML = `<div class="kmh">${Math.round(speedKmh)} <small>km/h</small></div>
+    <div class="bar" aria-hidden="true"><i style="width:${pct.toFixed(0)}%"></i></div>
+    <div class="why">${escapeHtml(REASON_TEXT[reason] || reason)}</div>`;
+  box.hidden = false;
+}
+
 // --- The current traffic light, big, in the corner of the map ---------------------
 const COLOR_WORD = { red: 'Red', amber: 'Amber', green: 'Green' };
 /**

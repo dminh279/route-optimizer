@@ -140,8 +140,23 @@ Everything passed between layers uses these simple objects:
 - **Lifting a closure:** click a ⛔ and choose **Lift this closure** (`DELETE /api/reports?id=…`). The trip is re-planned, or a waiting car rechecks at once and drives on if the road is open.
 - **Starting inside a closure:** a hazard that already surrounds the *start* of a route is ignored, so a car stopped at a closure can always drive away from it.
 
+### Driving physics (the simulated car, `public/js/motion.js`)
+Every 0.1 s of simulated time the car works out the speed it **may** go, then speeds up or slows towards it, never faster than a real car can.
+- **The allowed speed is the lowest of:**
+  - your **Top speed** slider (20–110 km/h, remembered in the browser);
+  - the **live traffic speed** on this stretch (from LTA, via the server's driving times);
+  - the **safe speed for the next bend**: v = √(3 m/s² × radius). The radius comes from how sharply the road turns at each corner point, and a turn is assumed to happen within at most 40 m. A 90° junction turn comes out at ≈ 20–30 km/h, while gentle curves don't matter;
+  - **zero at a stop point**: a red/amber light's stop line or a closed road, approached with smooth braking.
+- **Speed plan for bends.** A backwards pass over the route works out how fast the car may be at each corner so it can still brake in time for every bend after it. This is why it slows *before* a bend, not in it.
+- **Speeding up:** 2.5 m/s² from standstill, fading as speed rises (a = 2.5 × (1 − v / 180 km/h)), so speed builds up progressively on a straight.
+- **Slowing down:** planned at a comfortable 2.5 m/s². Up to 6 m/s² only if something appears suddenly, like a closure placed just ahead.
+- **Traffic lights:** if the light ahead is red or amber, the car plans to stop at the line. If it turns green first, it carries on. On green, once the car is too close to stop comfortably, it **commits** and drives through, as a real driver would at amber.
+- **Speedometer:** the sidebar shows the speed, a bar up to your top speed, and **why**: "Speeding up", "Slowing for a bend", "Keeping to the traffic speed", "Braking for a red light", etc.
+- **Playback vs top speed:** *Playback* (1×–120×) makes the simulation run faster; *Top speed* is how fast the driver is willing to go.
+- **Planned vs simulated time:** the server's route time uses traffic speeds and average light waits. The simulated drive adds the time spent speeding up and braking, so it usually takes a little longer than planned.
+
 ### Rerouting while driving
-1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), stopping only at red or amber lights. When a new route arrives, the car's clock carries on, so the lights don't jump. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
+1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), with the driving physics above. When a new route arrives, the car's clock **and its current speed** carry on, so the lights don't jump and the car keeps rolling. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
 2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic, plans fresh routes from the car's position, and says **switch** only if the best new route saves at least 1 minute. It also gives the reason ("avoids Accident").
 3. The page switches straight away (with "Auto-reroute" ticked) or asks you first.
 
