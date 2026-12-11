@@ -41,6 +41,7 @@ const state = {
   areaCenter: null,    // centre of the last nearby download
   areaFetchedAt: 0,
   carPos: null,        // the pretend car's position while driving
+  noWayThrough: false, // every route found runs into a closed road
 };
 
 const mapView = createMapView('map', {
@@ -60,7 +61,7 @@ async function refreshTraffic({ replan = true } = {}) {
   try {
     const t = await api.traffic(near ? { near, radiusKm: NEARBY_KM } : {});
     mapView.drawTraffic(t);
-    mapView.drawReports(t.reports);
+    showReports(t.reports);
     mapView.drawArea(near, NEARBY_KM * 1000);
     state.areaCenter = near;
     state.areaFetchedAt = Date.now();
@@ -143,7 +144,7 @@ async function onMapClick(lat, lon) {
     setReportMode(null);
     try {
       await api.addReport(kind, lat, lon);
-      mapView.drawReports((await api.reports()).reports);
+      showReports((await api.reports()).reports);
       if (drive.isDriving()) drive.recheckNow(); else planRoutes({ fit: false });
     } catch (e) { panel.showBanner(`Could not add report: ${e.message}`, { autoHideMs: 5000 }); }
     return;
@@ -194,9 +195,10 @@ async function planRoutes({ fit = true } = {}) {
   if (!state.from || !state.to) return;
   if (!state.routes.length) panel.showRoutesMessage('Finding routes…');
   try {
-    const { routes } = await api.routes(state.from, state.to);
+    const { routes, noWayThrough } = await api.routes(state.from, state.to);
     if (drive.isDriving()) return; // a drive started while we waited
     state.routes = routes;
+    state.noWayThrough = noWayThrough; // every route found runs into a closed road
     state.selected = 0;
     showRouteChoices({ fit });
   } catch (e) {
@@ -206,8 +208,22 @@ async function planRoutes({ fit = true } = {}) {
 
 function showRouteChoices({ fit = false } = {}) {
   const select = i => { state.selected = i; showRouteChoices(); };
-  panel.showRoutes(state.routes, state.selected, select);
+  panel.showRoutes(state.routes, state.selected, select, { noWayThrough: state.noWayThrough });
   mapView.drawRoutes(state.routes, state.selected, { onSelect: select, fit });
+}
+
+// Driver reports on the map; each has a button to remove it ("Lift this closure").
+function showReports(list) {
+  mapView.drawReports(list, { onRemove: removeReport });
+}
+async function removeReport(id) {
+  try {
+    await api.removeReport(id);
+    showReports((await api.reports()).reports);
+    panel.showBanner('Report removed. Rechecking routes…', { autoHideMs: 3000 });
+    // A reopened road may give a waiting car a way through (or a better route).
+    if (drive.isDriving()) drive.recheckNow(); else planRoutes({ fit: false });
+  } catch (e) { panel.showBanner(`Could not remove it: ${e.message}`, { autoHideMs: 5000 }); }
 }
 
 // ---------------------------------------------------------------------------
@@ -218,8 +234,13 @@ const drive = createDriveSimulator({
   onMove: (pos, info) => {
     state.carPos = pos;
     mapView.moveCar(pos.lat, pos.lon, { follow: $('followCar').checked });
-    const now = pos.waiting ? `${info.light?.state.color === 'amber' ? '🟠' : '🔴'} stopped at a light` : `${Math.round(pos.speedKmh)} km/h`;
-    panel.setDriveInfo(`${info.speedup}× · ${now} · driven ${Math.round(info.elapsedS / 60)} min · about ${Math.round(info.leftS / 60)} min to go`);
+    const now = pos.blocked ? '⛔ stopped: road closed ahead'
+      : pos.waiting ? `${info.light?.state.color === 'amber' ? '🟠' : '🔴'} stopped at a light`
+        : `${Math.round(pos.speedKmh)} km/h`;
+    const left = Number.isFinite(info.leftS)
+      ? `about ${Math.round(info.leftS / 60)} min to go`
+      : `closed road ${info.barrier?.distanceM ? `in ${Math.round(info.barrier.distanceM)} m` : 'here'}: waiting for a way through`;
+    panel.setDriveInfo(`${info.speedup}× · ${now} · driven ${Math.round(info.elapsedS / 60)} min · ${left}`);
     showDrivingLights(info.light, info.lightsAhead);
     // "Nearby only": keep the traffic area centred on the car.
     const movedFar = state.areaCenter && distanceM(pos, state.areaCenter) > NEARBY_MOVE_REFRESH_M;
@@ -234,7 +255,7 @@ const drive = createDriveSimulator({
     panel.setDriveInfo(`Arrived in ${Math.round(elapsedS / 60)} min (simulated) · stopped at ${stopsMade} red light${stopsMade === 1 ? '' : 's'} `
       + `(${Math.round(waitedS / 60)} min waiting) · ${switches} reroute${switches === 1 ? '' : 's'}.`);
   },
-  onMessage: text => panel.showBanner(text, { autoHideMs: 6000 }),
+  onMessage: text => panel.showBanner(text, { autoHideMs: text.startsWith('⛔ No way') ? 12000 : 6000 }),
   autoSwitch: () => $('autoReroute').checked,
   offerSwitch: (text, accept) => panel.showBanner(text, { onAccept: accept }),
 });
@@ -283,7 +304,7 @@ $('closeAhead').onclick = async () => {
   if (!p) return;
   try {
     await api.addReport('closure', p.lat, p.lon);
-    mapView.drawReports((await api.reports()).reports);
+    showReports((await api.reports()).reports);
     panel.showBanner('⛔ Road closed ahead (simulated). Looking for a way around…', { autoHideMs: 4000 });
     drive.recheckNow();
   } catch (e) { panel.showBanner(`Could not close the road: ${e.message}`, { autoHideMs: 5000 }); }
@@ -347,7 +368,7 @@ $('repFlood').onclick = () => setReportMode('flood');
 $('repClosure').onclick = () => setReportMode('closure');
 $('repClear').onclick = async () => {
   await api.clearReports();
-  mapView.drawReports([]);
+  showReports([]);
   if (drive.isDriving()) drive.recheckNow(); else planRoutes({ fit: false });
 };
 

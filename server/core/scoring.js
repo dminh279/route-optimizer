@@ -32,7 +32,9 @@
                traffic lights on the route, in driving order. alongM = metres into piece
                segIndex where the car stops; axis/plan → see shared/signalTiming.js
      hits:     [hazard, ...]    hazards the route passes (each with segIndex = where)
-     summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS }
+     barriers: [{ segIndex, alongM, label, reportId }, ...]   closures on the route: the car must stop there
+     summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, blocked, totalS }
+               blocked = true when the route runs into a closure (it cannot be driven to the end)
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
@@ -90,9 +92,12 @@ export function scoreRoute(route, traffic) {
   const segTimes = removeAverageLightDelay({ liveTimes, dur, dist, signals });
 
   // PART 3: hazards the route passes close to, and where (segIndex).
+  // A hazard that already surrounds the START of the route is ignored: you are already
+  // there and can drive away from it (otherwise a car stopped at a closure could never leave).
   const hits = [];
   for (const h of hazards) {
     const p = toMetres(h.lat, h.lon);
+    if (points.length && Math.hypot(p[0] - points[0][0], p[1] - points[0][1]) <= h.radiusM) continue;
     for (let i = 0; i < points.length - 1; i++) {
       if (distanceToSegmentM(p, points[i], points[i + 1]) <= h.radiusM) {
         hits.push({ ...h, segIndex: i });
@@ -101,6 +106,10 @@ export function scoreRoute(route, traffic) {
     }
   }
   const hazardDelayS = hits.reduce((sum, h) => sum + h.delayS, 0);
+  // Closures on the route: the car must stop at the first one (at the start of the
+  // first piece that comes within the closure's radius).
+  const barriers = hits.filter(h => h.blocking).map(h => ({ segIndex: h.segIndex, alongM: 0, label: h.label, reportId: h.reportId }))
+    .sort((a, b) => a.segIndex - b.segIndex);
 
   return {
     ...route,
@@ -108,10 +117,12 @@ export function scoreRoute(route, traffic) {
     segBands,
     signals,
     hits,
+    barriers,
     summary: {
       lengthM, freeFlowS, withTrafficS,
       signalCount: signals.length, signalWaitS,
       hazardDelayS,
+      blocked: barriers.length > 0,
       totalS: withTrafficS + signalWaitS + hazardDelayS,
     },
   };

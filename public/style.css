@@ -148,6 +148,9 @@ button.icon { padding: 6px 8px; line-height: 1; }
 .setting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; }
 #closeAhead { margin-top: 8px; width: 100%; }
 .route .sig { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.route.blocked { border-style: dashed; opacity: .85; }
+.route.blocked .eta { color: var(--bad); }
+.noway { border: 1px solid var(--bad); border-radius: 8px; padding: 8px 10px; margin: 6px 0; color: var(--text); }
 .car { width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 2px var(--accent); }
 
 @media (max-width: 760px) {

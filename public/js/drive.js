@@ -57,6 +57,7 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
     onMove(d.motion.position(), {
       elapsedS: d.elapsed, leftS: d.motion.secondsLeft(), speedup,
       light: d.motion.currentLight(), lightsAhead: d.motion.lightsAhead(),
+      barrier: d.motion.barrierAhead(), noWayThrough: d.noWayThrough,
     });
 
     const realSince = Date.now() - d.lastCheckReal, simSince = d.elapsed - d.lastCheckSim;
@@ -77,16 +78,27 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
       const decision = await api.reroute(pos, drive.destination, drive.motion.routeAhead());
       if (d !== drive) return; // the drive was stopped while we waited
 
-      if (decision.shouldSwitch) {
+      if (decision.noWayThrough) {
+        // Every way ahead is closed: keep the route; the car will stop in front of the closure.
+        if (!drive.noWayThrough) onMessage('⛔ No way through: every route ahead runs into a closed road. The car will stop before the closure. Lift a ⛔ on the map to reopen a road.');
+        drive.noWayThrough = true;
+        adopt(decision.current, askedAt);
+      } else if (decision.shouldSwitch) {
+        drive.noWayThrough = false;
+        const closedAhead = decision.current.summary.blocked;
         const doSwitch = () => {
           if (d !== drive) return;
           drive.switches++;
           adopt(decision.best, askedAt);
         };
-        const message = `saves ${Math.round(decision.savingS / 60)} min, ${decision.reason}`;
-        if (autoSwitch()) { doSwitch(); onMessage(`↪ Rerouted: ${message}.`); }
+        const message = closedAhead
+          ? `the road ahead is closed, taking another way (${decision.reason})`
+          : `saves ${Math.round(decision.savingS / 60)} min, ${decision.reason}`;
+        // A closed road can't be "kept", so that switch always happens at once.
+        if (autoSwitch() || closedAhead) { doSwitch(); onMessage(`↪ Rerouted: ${message}.`); }
         else offerSwitch(`Faster route found: ${message}.`, doSwitch);
       } else {
+        drive.noWayThrough = false;
         // Same route, but with fresh live timings for the road ahead.
         adopt(decision.current, askedAt);
       }

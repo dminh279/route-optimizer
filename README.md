@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-59 tests check, among other things:
+67 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -51,6 +51,7 @@ npm test
 - traffic lights add waiting time only where there is no live speed, and never on expressways; faulty lights become hazards
 - simulated lights go green → amber → red with correct countdowns, crossing directions never both get green, and the average-wait formula matches random arrivals
 - the car drives through on green, stops on red, waits exactly until green, and reports how far the next light is
+- closures block routes, the planner searches around them, "no way through" is reported when it can't, a single closure can be lifted, and the car stops in front of a closure
 - bad input is rejected, and `.env` can't be downloaded
 
 ### Try it by hand (about 10 minutes)
@@ -68,7 +69,11 @@ npm test
    - On green the car drives through. On red or amber it stops ("🔴 stopped at a light"), counts down, and goes when the light turns green.
    - In **⚙ Settings**, choose **Every light on my route** to see a countdown on all of them. This also works before you start driving, in real time.
    - On arrival you get a summary, e.g. "stopped at 6 red lights (2 min waiting)".
-9. **Breakdown:** while driving, click **⛔ Close the road ahead**. A ⛔ appears ~1.5 km ahead on your route, and within seconds you should see **"↪ Rerouted: … avoids Reported road closure."** You can also place a **⛔ Closure** (or a 🚗 Jam / 🌊 Flood) anywhere by hand.
+9. **Breakdown / closures:**
+   - While driving, click **⛔ Close the road ahead**. A ⛔ appears ahead on your route, and within seconds you should see **"↪ Rerouted: the road ahead is closed, taking another way…"**.
+   - Click it several times, or place **⛔ Closure**s by hand, to block every way.
+   - When no open way is left, you get **"⛔ No way through"**, and the car stops in front of the closure ("⛔ stopped: road closed ahead"). When not driving, the route cards show **⛔ Closed**.
+   - Click a ⛔ → **Lift this closure**. The car finds the reopened road and drives on.
 10. Untick **Auto-reroute** and repeat step 9. This time it asks **Switch / Keep**.
 11. Click **Clear reports** when done.
 

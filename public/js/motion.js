@@ -6,7 +6,9 @@
      - it drives each piece of road in that piece's driving time (from live traffic);
      - when it reaches a traffic light's stop line it looks at the (simulated)
        light: GREEN → drives straight through; RED or AMBER → stops and waits
-       until the light turns green, then drives on.
+       until the light turns green, then drives on;
+     - when it reaches a CLOSED road (a barrier on the route) it stops in front
+       of it and stays there, until drive.js gives it a new route that is open.
    It keeps its own clock (seconds, like Date.now() / 1000) that runs at the
    simulation speed, so every light's countdown matches what the car sees.
 
@@ -28,12 +30,17 @@ export function createMotion(route, clock) {
     stopT: dist[s.segIndex] > 0 ? segTimes[s.segIndex] * Math.min(1, s.alongM / dist[s.segIndex]) : 0,
   }));
 
+  // The first closed road on the route (if any), and when within its piece the car must stop.
+  const b = (route.barriers || [])[0];
+  const barrier = b ? { ...b, stopT: dist[b.segIndex] > 0 ? segTimes[b.segIndex] * Math.min(1, b.alongM / dist[b.segIndex]) : 0 } : null;
+
   const m = {
     clock,
     seg: 0,          // which piece of road the car is on
     t: 0,            // seconds driven on that piece
     next: 0,         // index (in stops) of the next light not yet passed
     holdUntil: null, // while stopped at a red light: the clock time it turns green
+    atBarrier: false, // stopped in front of a closed road
     stopsMade: 0,
     waitedS: 0,
   };
@@ -42,6 +49,9 @@ export function createMotion(route, clock) {
   /** Moves the car forward by `seconds` of simulated time. */
   function advance(seconds) {
     while (seconds > 1e-9 && !atEnd()) {
+      // 0) Stopped at a closed road: time passes, the car cannot go on.
+      if (m.atBarrier) { m.clock += seconds; return; }
+
       // A) Waiting at a red light: time passes, the car does not move.
       if (m.holdUntil !== null) {
         const w = Math.min(seconds, m.holdUntil - m.clock);
@@ -53,12 +63,15 @@ export function createMotion(route, clock) {
       const stop = stops[m.next];
       if (stop && (stop.segIndex < m.seg || (stop.segIndex === m.seg && stop.stopT < m.t - 1e-6))) { m.next++; continue; } // already behind us
       const stopHere = stop && stop.segIndex === m.seg ? stop : null;
-      const target = stopHere ? stopHere.stopT : segTimes[m.seg];
+      const barrierHere = barrier && barrier.segIndex === m.seg && barrier.stopT >= m.t - 1e-6 ? barrier : null;
+      const target = Math.min(stopHere ? stopHere.stopT : Infinity, barrierHere ? barrierHere.stopT : Infinity, segTimes[m.seg]);
       const step = Math.min(seconds, Math.max(0, target - m.t));
       m.t += step; m.clock += step; seconds -= step;
       if (m.t < target - 1e-9) continue;
 
-      if (stopHere) {
+      if (barrierHere && target === barrierHere.stopT) {
+        m.atBarrier = true; // D) a closed road: stop here for good (until a new route arrives)
+      } else if (stopHere && target === stopHere.stopT) {
         // C) At a stop line: look at the light.
         const light = signalState(stopHere.plan, stopHere.axis, m.clock);
         if (light.color === 'green') m.next++;
@@ -75,32 +88,38 @@ export function createMotion(route, clock) {
     const T = segTimes[m.seg];
     const f = T > 0 ? Math.min(1, m.t / T) : 0;
     const [lon1, lat1] = coords[m.seg], [lon2, lat2] = coords[m.seg + 1];
-    const waiting = m.holdUntil !== null;
+    const waiting = m.holdUntil !== null || m.atBarrier;
     return {
       lat: lat1 + (lat2 - lat1) * f,
       lon: lon1 + (lon2 - lon1) * f,
       speedKmh: waiting || T <= 0 ? 0 : (dist[m.seg] / T) * 3.6,
       waiting,
+      blocked: m.atBarrier,
     };
   }
 
-  /** Metres from the car to light number k (k ≥ next). */
-  function metresTo(k) {
-    const s = stops[k];
+  /** Metres from the car to a point `alongM` metres into piece `segIndex` (ahead of the car). */
+  function metresTo({ segIndex, alongM }) {
     const T = segTimes[m.seg];
     const doneOnPiece = T > 0 ? (m.t / T) * dist[m.seg] : 0;
-    if (s.segIndex === m.seg) return Math.max(0, s.alongM - doneOnPiece);
+    if (segIndex === m.seg) return Math.max(0, alongM - doneOnPiece);
     let metres = dist[m.seg] - doneOnPiece;
-    for (let i = m.seg + 1; i < s.segIndex; i++) metres += dist[i];
-    return metres + s.alongM;
+    for (let i = m.seg + 1; i < segIndex; i++) metres += dist[i];
+    return metres + alongM;
+  }
+
+  /** The closed road ahead on this route: { label, distanceM, reportId } or null. */
+  function barrierAhead() {
+    if (!barrier || atEnd()) return null;
+    return { label: barrier.label, reportId: barrier.reportId, distanceM: m.atBarrier ? 0 : metresTo(barrier) };
   }
 
   /** The light the car is stopped at, or the next one within lookaheadM: { light, state, distanceM, waiting } or null. */
   function currentLight(lookaheadM = 400) {
-    if (atEnd() || m.next >= stops.length) return null;
+    if (atEnd() || m.atBarrier || m.next >= stops.length) return null;
     const light = stops[m.next];
     const waiting = m.holdUntil !== null;
-    const distanceM = waiting ? 0 : metresTo(m.next);
+    const distanceM = waiting ? 0 : metresTo(light);
     if (distanceM > lookaheadM) return null;
     return { light, state: signalState(light.plan, light.axis, m.clock), distanceM, waiting };
   }
@@ -113,6 +132,7 @@ export function createMotion(route, clock) {
   /** Expected seconds to arrive: driving left + average waits at lights still ahead (+ the current red). */
   function secondsLeft() {
     if (atEnd()) return 0;
+    if (barrier) return Infinity; // a closed road ahead: can't say until a way around is found
     let s = segTimes[m.seg] - m.t;
     for (let i = m.seg + 1; i < segTimes.length; i++) s += segTimes[i];
     for (let k = m.next; k < stops.length; k++) s += stops[k].expectedWaitS || 0;
@@ -144,7 +164,7 @@ export function createMotion(route, clock) {
   }
 
   return {
-    advance, position, currentLight, lightsAhead, secondsLeft, routeAhead, pointAhead,
+    advance, position, currentLight, lightsAhead, secondsLeft, routeAhead, pointAhead, barrierAhead,
     atEnd,
     get clock() { return m.clock; },
     get segment() { return m.seg; },

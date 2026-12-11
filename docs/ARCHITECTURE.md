@@ -124,10 +124,21 @@ Everything passed between layers uses these simple objects:
 - **Faulty lights** (live, every 2 min) become hazards: a blackout costs 3 min, flashing yellow 2 min.
 - **On the map:** junction dots in the nearby view, 🚦 dots along the chosen route, and framed 🚦 icons for faulty lights everywhere.
 
-### Simulating a breakdown or closure
-- While driving, **⛔ Close the road ahead** puts a road-closure report on your route about 1.5 km in front of the car and asks the server to recheck straight away. A closure costs 60 min, so any way around wins.
-- **⛔ Closure** in the report card places one anywhere by hand.
-- Closures are ordinary driver reports: shared, they expire after 1 h, and **Clear reports** removes them.
+### Road closures (simulating a breakdown)
+- **Placing them:**
+  - While driving, **⛔ Close the road ahead** puts a closure on your route in front of the car: at least 1.5 km ahead, further at high playback speed. It then rechecks straight away.
+  - **⛔ Closure** places one anywhere by hand. You can place as many as you like.
+- **Closures are barriers, not delays.** A route through one is **blocked** (`summary.blocked`, with `barriers` saying where).
+  - Route cards show **⛔ Closed**, and the car stops in front of a closure it can't get around.
+  - LTA's own "Road Block" incidents are *not* barriers: they are often only some lanes, so they stay a big delay.
+- **Searching around closures** (`planner.js → searchAroundClosures`). The public routing server can't be told "avoid this road", so when every candidate is closed the planner *steers* it:
+  - It asks for routes passing 900 m to each side of the first closure.
+  - Any that hit another closure get steered around that one too: up to 3 steps deep, at most 8 requests.
+  - The first open route wins.
+- **No way through:** if no open route is found, the app says so, both when planning and while driving, and the car waits at the closure.
+  - It's "we couldn't find one", not a proof. With our own road graph and A*, closed roads would simply be removed, and "no way" would be certain.
+- **Lifting a closure:** click a ⛔ and choose **Lift this closure** (`DELETE /api/reports?id=…`). The trip is re-planned, or a waiting car rechecks at once and drives on if the road is open.
+- **Starting inside a closure:** a hazard that already surrounds the *start* of a route is ignored, so a car stopped at a closure can always drive away from it.
 
 ### Rerouting while driving
 1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), stopping only at red or amber lights. When a new route arrives, the car's clock carries on, so the lights don't jump. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.

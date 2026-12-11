@@ -23,7 +23,8 @@ const source = {
   ],
   // Three signal heads of one junction, halfway along the straight test route (fakeEngine draws straight lines).
   signalHeads: async () => [{ lat: 1.32850, lon: 103.88840 }, { lat: 1.32855, lon: 103.88845 }, { lat: 1.32845, lon: 103.88835 }],
-  faultyLights: async () => [{ alarmId: 'A1', nodeId: '1', type: 'Blackout', lat: 1.3531, lon: 103.9451, maintenance: false, message: 'Blackout near Tampines' }],
+  // 10% of the way along the straight test route (hazards right at the start are ignored on purpose).
+  faultyLights: async () => [{ alarmId: 'A1', nodeId: '1', type: 'Blackout', lat: 1.3481, lon: 103.93368, maintenance: false, message: 'Blackout near Tampines' }],
 };
 const fakeGeocoder = {
   name: 'fake search',
@@ -90,6 +91,16 @@ test('reports: added from the app, refused from another website', async () => {
   assert.equal((await post('/api/reports', { kind: 'jam', lat: 1.33, lon: 103.9 }, { origin: base })).status, 200);
   const { reports } = await (await fetch(`${base}/api/reports`)).json();
   assert.equal(reports.length, 1);
+});
+
+test('DELETE /api/reports?id=… lifts one closure; an unknown id is a clear error', async () => {
+  const add = await post('/api/reports', { kind: 'closure', lat: 1.32, lon: 103.9 }, { origin: base });
+  const { report } = await add.json();
+  const before = (await (await fetch(`${base}/api/reports`)).json()).reports.length;
+  assert.equal((await fetch(`${base}/api/reports?id=${report.id}`, { method: 'DELETE' })).status, 200);
+  const after = (await (await fetch(`${base}/api/reports`)).json()).reports.length;
+  assert.equal(after, before - 1);
+  assert.equal((await fetch(`${base}/api/reports?id=99999`, { method: 'DELETE' })).status, 400);
 });
 
 test('POST /api/reroute answers with a decision', async () => {

@@ -97,22 +97,27 @@ export function showRoutesMessage(html) {
  * One card per route: total time, length, how much traffic and hazards add,
  * and which hazards it passes. The fastest is tagged "FASTEST NOW".
  */
-export function showRoutes(routes, selectedIndex, onSelect) {
+export function showRoutes(routes, selectedIndex, onSelect, { noWayThrough = false } = {}) {
   $('routesCard').hidden = false;
   if (!routes.length) return showRoutesMessage('No route found between these points.');
   const best = routes[0].summary.totalS;
-  $('routes').innerHTML = routes.map((r, i) => {
+  const warning = noWayThrough
+    ? `<p class="noway">⛔ <b>No way through.</b> Every route we found runs into a closed road. Click a ⛔ on the map and choose <i>Lift this closure</i> to reopen it.</p>`
+    : '';
+  $('routes').innerHTML = warning + routes.map((r, i) => {
     const s = r.summary;
     const trafficDelay = s.withTrafficS - s.freeFlowS;
-    const hazards = [...new Set(r.hits.map(h => h.label))].join(', ');
-    return `<div class="route ${i === selectedIndex ? 'sel' : ''}" data-i="${i}" tabindex="0">
+    const hazards = [...new Set(r.hits.filter(h => !h.blocking).map(h => h.label))].join(', ');
+    const hazardDelay = r.hits.filter(h => !h.blocking).reduce((sum, h) => sum + h.delayS, 0);
+    return `<div class="route ${i === selectedIndex ? 'sel' : ''}${s.blocked ? ' blocked' : ''}" data-i="${i}" tabindex="0">
       <div class="top">
-        <span class="eta">${formatMinutes(s.totalS)}</span>
-        ${i === 0 ? '<span class="tag">FASTEST NOW</span>' : `<span class="meta">+${formatMinutes(s.totalS - best)}</span>`}
+        <span class="eta">${s.blocked ? '⛔ Closed' : formatMinutes(s.totalS)}</span>
+        ${s.blocked ? '' : i === 0 ? '<span class="tag">FASTEST NOW</span>' : `<span class="meta">+${formatMinutes(s.totalS - best)}</span>`}
       </div>
+      ${s.blocked ? '<div class="haz">Runs into a closed road: the car would have to stop there.</div>' : ''}
       <div class="meta">${formatKm(s.lengthM)} · empty roads ${formatMinutes(s.freeFlowS)}${trafficDelay >= 30 ? ` · traffic +${formatMinutes(trafficDelay)}` : ''}${r.detour ? ' · detour' : ''}</div>
       ${s.signalCount ? `<div class="sig">🚦 ${s.signalCount} traffic light${s.signalCount === 1 ? '' : 's'}${s.signalWaitS >= 30 ? ` (+${formatMinutes(s.signalWaitS)} waiting)` : ''}</div>` : ''}
-      ${r.hits.length ? `<div class="haz">Passes: ${escapeHtml(hazards)} (+${formatMinutes(s.hazardDelayS)})</div>` : ''}
+      ${hazards ? `<div class="haz">Passes: ${escapeHtml(hazards)} (+${formatMinutes(hazardDelay)})</div>` : ''}
     </div>`;
   }).join('');
   $('routes').querySelectorAll('.route').forEach(el => {
