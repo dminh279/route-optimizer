@@ -1,0 +1,151 @@
+/* ============================================================================
+   FILE: server/http/api.js                 LAYER: HTTP (the server's front door)
+
+   IN PLAIN ENGLISH
+   The list of things the web page (or a future phone app) can ask the server.
+   Each entry is "METHOD /address" → what happens. The handlers are thin:
+   they check the input, call the Brain or a Service, and shape the reply.
+
+   ENDPOINTS
+     GET    /api/status                     Is live data working? Counts and errors. (Open it in a browser.)
+     GET    /api/traffic                    Whole island: slow roads, incidents, floods, reports
+     GET    /api/traffic?near=LAT,LON&radiusKm=3
+                                            Only what is near a point (e.g. the car): much smaller download
+     GET    /api/search?q=TEXT              Find places in Singapore by name, address or postal code
+     GET    /api/place?lat=..&lon=..        Name a point on the map ("Near Tampines Avenue 5")
+     POST   /api/routes   { from, to }               → best routes right now, fastest first
+     POST   /api/reroute  { position, to, current }  → should the driver switch route?
+     GET    /api/reports                    Driver reports
+     POST   /api/reports  { kind: 'jam'|'flood', lat, lon } → add a report
+     DELETE /api/reports                    Remove all reports
+     GET    /api/key                        { hasKey }  (the key itself is never sent out)
+     POST   /api/key      { key }           → check with DataMall, then save to .env
+   ============================================================================ */
+
+import { collectHazards } from '../core/hazards.js';
+import { planRoutes, decideReroute } from '../core/planner.js';
+import { selectNearby } from '../services/trafficService.js';
+import { ValidationError } from '../lib/errors.js';
+import { parsePoint, parseRoute } from './util.js';
+
+const NEARBY_RADIUS_KM = { min: 0.5, max: 5, default: 3 };
+
+export function createApi({ traffic, reports, engine, keys, geocoder }) {
+  // Gathers what the Brain needs: the speed lookup + every current hazard.
+  async function currentTraffic() {
+    const snap = await traffic.snapshot();
+    const hazards = collectHazards({ incidents: snap.incidents, floods: snap.floods, reports: reports.list() });
+    return { speedIndex: snap.speed.index, hazards };
+  }
+
+  return {
+    'GET /api/status': async () => {
+      const snap = await traffic.snapshot();
+      return {
+        mode: snap.mode,
+        hasKey: keys.hasKey(),
+        updatedAt: snap.updatedAt,
+        routingEngine: engine.name,
+        placeSearch: geocoder.name,
+        counts: {
+          roadLinks: snap.speed.count,
+          roadLinksUsedForRouting: snap.speed.index.size,
+          roadLinksDrawnIslandWide: snap.speed.roadsToDraw.length,
+          incidents: snap.incidents.length,
+          floods: snap.floods.length,
+          reports: reports.list().length,
+        },
+        errors: snap.errors,
+      };
+    },
+
+    'GET /api/traffic': async ({ query }) => {
+      const snap = await traffic.snapshot();
+      const base = { mode: snap.mode, updatedAt: snap.updatedAt, roadLinks: snap.speed.count, errors: snap.errors };
+
+      // Nearby view: only what is around one point.
+      if (query.has('near')) {
+        const [lat, lon] = String(query.get('near')).split(',');
+        const center = parsePoint({ lat, lon }, 'near');
+        const km = Number(query.get('radiusKm') || NEARBY_RADIUS_KM.default);
+        if (!(km >= NEARBY_RADIUS_KM.min && km <= NEARBY_RADIUS_KM.max)) {
+          throw new ValidationError(`radiusKm must be between ${NEARBY_RADIUS_KM.min} and ${NEARBY_RADIUS_KM.max}.`);
+        }
+        const nearby = selectNearby({ snap, reports: reports.list(), center, radiusM: km * 1000 });
+        return { ...base, area: { type: 'nearby', center, radiusKm: km }, ...nearby };
+      }
+
+      // Whole-island view.
+      return {
+        ...base, area: { type: 'island' },
+        roads: snap.speed.roadsToDraw, incidents: snap.incidents, floods: snap.floods, reports: reports.list(),
+      };
+    },
+
+    'GET /api/search': async ({ query }) => {
+      const q = String(query.get('q') || '').trim();
+      if (q.length < 2 || q.length > 120) throw new ValidationError('Search text must be 2 to 120 characters.');
+      return { results: await geocoder.search(q), source: geocoder.name };
+    },
+
+    // Names a clicked point using the nearest LTA road link (no outside service needed).
+    'GET /api/place': async ({ query }) => {
+      const p = parsePoint({ lat: query.get('lat'), lon: query.get('lon') }, 'point');
+      const snap = await traffic.snapshot();
+      const hit = snap.speed.names.nearest(p.lat, p.lon, 200);
+      const road = hit?.link.roadName ? titleCase(hit.link.roadName) : null;
+      return { ...p, roadName: road, distanceM: hit ? Math.round(hit.distanceM) : null,
+        label: road ? `Near ${road}` : `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` };
+    },
+
+    'POST /api/routes': async ({ body }) => {
+      const from = parsePoint(body.from, 'from');
+      const to = parsePoint(body.to, 'to');
+      const routes = await planRoutes({ from, to, engine, traffic: await currentTraffic() });
+      return { routes: routes.map(toRouteView) };
+    },
+
+    'POST /api/reroute': async ({ body }) => {
+      const position = parsePoint(body.position, 'position');
+      const to = parsePoint(body.to, 'to');
+      const current = parseRoute(body.current, 'current');
+      const d = await decideReroute({ position, to, current, engine, traffic: await currentTraffic() });
+      return {
+        shouldSwitch: d.shouldSwitch,
+        savingS: Math.round(d.savingS),
+        reason: d.reason,
+        current: toRouteView(d.current),
+        best: d.best ? toRouteView(d.best) : null,
+      };
+    },
+
+    'GET /api/reports': async () => ({ reports: reports.list() }),
+    'POST /api/reports': async ({ body }) => ({ report: reports.add(body) }),
+    'DELETE /api/reports': async () => { reports.clear(); return { ok: true }; },
+
+    'GET /api/key': async () => ({ hasKey: keys.hasKey() }),
+    'POST /api/key': async ({ body }) => ({ ok: true, ...(await keys.setKey(body.key)) }),
+  };
+}
+
+// "TAMPINES AVENUE 5" → "Tampines Avenue 5"
+const titleCase = s => s.toLowerCase().replace(/\b[a-z]/g, c => c.toUpperCase());
+
+// What the browser receives for one scored route (numbers rounded to keep replies small).
+const r1 = n => Math.round(n * 10) / 10;
+function toRouteView(route) {
+  const s = route.summary;
+  return {
+    coords: route.coords,
+    dist: route.dist.map(r1),
+    dur: route.dur.map(r1),
+    segTimes: route.segTimes.map(r1),
+    segBands: route.segBands,
+    detour: Boolean(route.detour),
+    summary: {
+      lengthM: Math.round(s.lengthM), freeFlowS: Math.round(s.freeFlowS), withTrafficS: Math.round(s.withTrafficS),
+      hazardDelayS: Math.round(s.hazardDelayS), totalS: Math.round(s.totalS),
+    },
+    hits: route.hits.map(h => ({ source: h.source, type: h.type, label: h.label, lat: h.lat, lon: h.lon, delayS: h.delayS, detail: h.detail, segIndex: h.segIndex })),
+  };
+}

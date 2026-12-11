@@ -1,0 +1,315 @@
+/* ============================================================================
+   FILE: public/js/main.js                  LAYER: Screen (browser code). Start here!
+
+   IN PLAIN ENGLISH
+   The conductor of the web page. It remembers what you are doing (start
+   and end points, which route is selected, whether you are picking a point
+   or placing a report, how much traffic to show) and connects the pieces:
+
+     your clicks ──► main.js ──► api.js (asks our server)
+                        │
+                        ├──► mapView.js (draws on the map)
+                        ├──► panel.js   (updates the sidebar)
+                        └──► drive.js   (the pretend drive)
+
+   It also reloads traffic every 2 minutes, re-plans your trip when traffic
+   changes, and (in "Nearby only" mode) keeps the traffic area centred on the car.
+   ============================================================================ */
+
+import { $, escapeHtml, distanceM } from './util.js';
+import { api } from './api.js';
+import { createMapView } from './mapView.js';
+import { createDriveSimulator } from './drive.js';
+import * as panel from './panel.js';
+
+const TRAFFIC_REFRESH_MS = 2 * 60_000;
+const NEARBY_KM = 3;
+const NEARBY_MOVE_REFRESH_M = 1500;   // re-centre the nearby area when the car is 1.5 km from its centre
+const NEARBY_MIN_GAP_MS = 4000;       // ...but not more often than every 4 s
+
+// What the user is doing right now.
+const state = {
+  from: null,          // start point { lat, lon, label }
+  to: null,            // end point { lat, lon, label }
+  routes: [],          // route choices from the server, fastest first
+  selected: 0,         // which route is selected
+  pickMode: null,      // 'from' | 'to' while picking a point on the map
+  reportMode: null,    // 'jam' | 'flood' while placing a report
+  area: 'island',      // 'island' | 'nearby': how much traffic to download and draw
+  areaCenter: null,    // centre of the last nearby download
+  areaFetchedAt: 0,
+  carPos: null,        // the pretend car's position while driving
+};
+
+const mapView = createMapView('map', { onMapClick });
+
+// ---------------------------------------------------------------------------
+// PART 1: Traffic data: load it, draw it, keep it fresh.
+// ---------------------------------------------------------------------------
+/** The middle of the "Nearby only" area: the car if driving, else the start point, else the map centre. */
+const nearbyCenter = () => state.carPos || state.from || mapView.center();
+
+async function refreshTraffic({ replan = true } = {}) {
+  const near = state.area === 'nearby' ? nearbyCenter() : null;
+  try {
+    const t = await api.traffic(near ? { near, radiusKm: NEARBY_KM } : {});
+    mapView.drawTraffic(t);
+    mapView.drawReports(t.reports);
+    mapView.drawArea(near, NEARBY_KM * 1000);
+    state.areaCenter = near;
+    state.areaFetchedAt = Date.now();
+    panel.showStatus(t);
+  } catch (e) {
+    return panel.showStatusError(`Could not load traffic: ${e.message}`);
+  }
+  if (!replan) return;
+  // New traffic may change which route is best.
+  if (drive.isDriving()) drive.recheckNow();
+  else if (state.from && state.to) planRoutes({ fit: false });
+}
+
+for (const radio of document.querySelectorAll('input[name="area"]')) {
+  radio.onchange = () => { state.area = radio.value; refreshTraffic({ replan: false }); };
+}
+
+// ---------------------------------------------------------------------------
+// PART 2: Choosing the start (A) and end (B).
+// Three ways: search by name/postal code, 📍 then click the map, or drag a pin.
+// ---------------------------------------------------------------------------
+async function setPoint(which, point) {
+  state[which] = point;
+  showTripPoints();
+  if (state.from && state.to) planRoutes();
+  if (which === 'from' && state.area === 'nearby' && !drive.isDriving()) refreshTraffic({ replan: false });
+
+  // No name yet (picked or dragged on the map)? Ask the server for the nearest road's name.
+  if (!point.label) {
+    try {
+      const place = await api.place(point.lat, point.lon);
+      if (state[which] === point) { point.label = place.label; showTripPoints(); }
+    } catch { /* the coordinates stay as the label */ }
+  }
+}
+
+function showTripPoints() {
+  panel.showTrip(state.from, state.to);
+  mapView.drawTrip(state.from, state.to, { locked: drive.isDriving(), onDragEnd: (which, lat, lon) => setPoint(which, { lat, lon }) });
+}
+
+// Search: runs when you press Enter in a field (Nominatim allows no search-as-you-type).
+async function searchPlace(which) {
+  const text = panel.typedText(which);
+  if (text.length < 2) return panel.showResultsMessage(which, 'Type at least 2 characters.');
+  panel.showResultsMessage(which, 'Searching…');
+  try {
+    const { results } = await api.search(text);
+    panel.showResults(which, results, place => {
+      panel.hideResults(which);
+      mapView.focus(place.lat, place.lon);
+      setPoint(which, { lat: place.lat, lon: place.lon, label: place.name });
+    });
+  } catch (e) {
+    panel.showResultsMessage(which, `Search failed: ${e.message}`);
+  }
+}
+
+for (const which of ['from', 'to']) {
+  $(`${which}Form`).onsubmit = e => { e.preventDefault(); searchPlace(which); };
+  $(`${which}Input`).onkeydown = e => { if (e.key === 'Escape') panel.hideResults(which); };
+  $(`${which}Pick`).onclick = () => setPickMode(which);
+}
+
+// 📍 mode: the next map click sets that point.
+function setPickMode(which) {
+  state.pickMode = state.pickMode === which ? null : which;
+  if (state.pickMode) setReportMode(null);
+  panel.showPickMode(state.pickMode);
+  mapView.setCrosshair(Boolean(state.pickMode || state.reportMode));
+}
+
+// Map clicks: place a report, set a picked point, or fill in A then B.
+async function onMapClick(lat, lon) {
+  panel.hideResults('from');
+  panel.hideResults('to');
+
+  if (state.reportMode) {
+    const kind = state.reportMode;
+    setReportMode(null);
+    try {
+      await api.addReport(kind, lat, lon);
+      mapView.drawReports((await api.reports()).reports);
+      if (drive.isDriving()) drive.recheckNow(); else planRoutes({ fit: false });
+    } catch (e) { panel.showBanner(`Could not add report: ${e.message}`, { autoHideMs: 5000 }); }
+    return;
+  }
+  if (state.pickMode) {
+    const which = state.pickMode;
+    setPickMode(null);
+    return setPoint(which, { lat, lon });
+  }
+  if (drive.isDriving()) return;
+  if (!state.from) setPoint('from', { lat, lon });
+  else if (!state.to) setPoint('to', { lat, lon });
+  // Both set: change them with 📍 or by dragging the pins.
+}
+
+$('swapTrip').onclick = () => {
+  if (drive.isDriving()) return;
+  [state.from, state.to] = [state.to, state.from];
+  showTripPoints();
+  if (state.from && state.to) planRoutes();
+};
+
+$('preset').onchange = e => {
+  const option = e.target.selectedOptions[0];
+  if (!option.value) return;
+  const [[aLat, aLon], [bLat, bLon]] = option.value.split('|').map(p => p.split(',').map(Number));
+  const [aName, bName] = option.textContent.split('→').map(s => s.trim());
+  clearTrip();
+  state.from = { lat: aLat, lon: aLon, label: aName };
+  setPoint('to', { lat: bLat, lon: bLon, label: bName });
+  if (state.area === 'nearby') refreshTraffic({ replan: false });
+};
+
+function clearTrip() {
+  stopDrive();
+  state.from = state.to = null;
+  state.routes = [];
+  showTripPoints();
+  panel.hideRoutes();
+  mapView.clearRoutes();
+}
+$('clearTrip').onclick = () => { clearTrip(); $('preset').value = ''; };
+
+// ---------------------------------------------------------------------------
+// PART 3: Planning routes.
+// ---------------------------------------------------------------------------
+async function planRoutes({ fit = true } = {}) {
+  if (!state.from || !state.to) return;
+  if (!state.routes.length) panel.showRoutesMessage('Finding routes…');
+  try {
+    const { routes } = await api.routes(state.from, state.to);
+    if (drive.isDriving()) return; // a drive started while we waited
+    state.routes = routes;
+    state.selected = 0;
+    showRouteChoices({ fit });
+  } catch (e) {
+    panel.showRoutesMessage(`<span class="err">Could not get routes: ${escapeHtml(e.message)}</span>`);
+  }
+}
+
+function showRouteChoices({ fit = false } = {}) {
+  const select = i => { state.selected = i; showRouteChoices(); };
+  panel.showRoutes(state.routes, state.selected, select);
+  mapView.drawRoutes(state.routes, state.selected, { onSelect: select, fit });
+}
+
+// ---------------------------------------------------------------------------
+// PART 4: The pretend drive (see drive.js).
+// ---------------------------------------------------------------------------
+const drive = createDriveSimulator({
+  api,
+  onMove: (pos, info) => {
+    state.carPos = pos;
+    mapView.moveCar(pos.lat, pos.lon);
+    panel.setDriveInfo(`Simulated ${info.speedup}x · driven ${Math.round(info.elapsedS / 60)} min · about ${Math.round(info.leftS / 60)} min to go`);
+    // "Nearby only": keep the traffic area centred on the car.
+    const movedFar = state.areaCenter && distanceM(pos, state.areaCenter) > NEARBY_MOVE_REFRESH_M;
+    if (state.area === 'nearby' && movedFar && Date.now() - state.areaFetchedAt > NEARBY_MIN_GAP_MS) {
+      state.areaFetchedAt = Date.now();
+      refreshTraffic({ replan: false });
+    }
+  },
+  onRouteChanged: (route, fromSegment) => mapView.drawRoutes([route], 0, { fromSegment, fit: false }),
+  onArrive: ({ elapsedS, switches }) => {
+    stopDrive();
+    panel.setDriveInfo(`Arrived in ${Math.round(elapsedS / 60)} min (simulated) · ${switches} reroute${switches === 1 ? '' : 's'}.`);
+  },
+  onMessage: text => panel.showBanner(text, { autoHideMs: 6000 }),
+  autoSwitch: () => $('autoReroute').checked,
+  offerSwitch: (text, accept) => panel.showBanner(text, { onAccept: accept }),
+});
+
+function startDrive() {
+  const route = state.routes[state.selected];
+  if (!route) return;
+  setPickMode(null);
+  panel.setDriving(true);
+  panel.setDriveInfo('');
+  drive.start(route, state.to);
+  showTripPoints(); // locks the pins
+}
+
+function stopDrive() {
+  if (!drive.isDriving()) return;
+  drive.stop();
+  state.carPos = null;
+  mapView.removeCar();
+  panel.setDriving(false);
+  panel.hideBanner();
+  showTripPoints(); // unlocks the pins
+  if (state.routes.length) showRouteChoices();
+  if (state.area === 'nearby') refreshTraffic({ replan: false });
+}
+
+$('driveBtn').onclick = () => (drive.isDriving() ? stopDrive() : startDrive());
+
+// ---------------------------------------------------------------------------
+// PART 5: Driver reports.
+// ---------------------------------------------------------------------------
+function setReportMode(kind) {
+  state.reportMode = state.reportMode === kind ? null : kind;
+  if (state.reportMode && state.pickMode) { state.pickMode = null; panel.showPickMode(null); }
+  panel.showReportMode(state.reportMode);
+  mapView.setCrosshair(Boolean(state.pickMode || state.reportMode));
+}
+$('repJam').onclick = () => setReportMode('jam');
+$('repFlood').onclick = () => setReportMode('flood');
+$('repClear').onclick = async () => {
+  await api.clearReports();
+  mapView.drawReports([]);
+  if (drive.isDriving()) drive.recheckNow(); else planRoutes({ fit: false });
+};
+
+// ---------------------------------------------------------------------------
+// PART 6: Layer checkboxes.
+// ---------------------------------------------------------------------------
+for (const [id, layer] of [['lyRoads', 'roads'], ['lyIncidents', 'incidents'], ['lyFloods', 'floods'], ['lyReports', 'reports']]) {
+  $(id).onchange = e => mapView.setLayerVisible(layer, e.target.checked);
+}
+
+// ---------------------------------------------------------------------------
+// PART 7: DataMall key box.
+// ---------------------------------------------------------------------------
+async function refreshKeyState() {
+  try { panel.showKeyState((await api.keyStatus()).hasKey); } catch { /* status box shows server problems */ }
+}
+
+async function saveKey(key) {
+  panel.showKeyMessage(key ? 'Checking the key with DataMall…' : 'Removing…');
+  try {
+    await api.saveKey(key);
+    $('keyInput').value = '';
+    panel.showKeyMessage(key ? 'Key saved. Loading live traffic (can take ~10 s)…' : 'Key removed. Showing demo data.');
+    await refreshKeyState();
+    await refreshTraffic();
+    if (key) panel.showKeyMessage('Key saved.');
+  } catch (e) {
+    panel.showKeyMessage(e.message);
+  }
+}
+
+$('keyForm').onsubmit = e => {
+  e.preventDefault();
+  const key = $('keyInput').value.trim();
+  if (key) saveKey(key);
+};
+$('keyClear').onclick = () => { if (confirm('Remove the saved DataMall key from .env?')) saveKey(''); };
+$('refreshBtn').onclick = () => refreshTraffic();
+
+// ---------------------------------------------------------------------------
+// Start-up
+// ---------------------------------------------------------------------------
+refreshKeyState();
+refreshTraffic();
+setInterval(() => refreshTraffic(), TRAFFIC_REFRESH_MS);

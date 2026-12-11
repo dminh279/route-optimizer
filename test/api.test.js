@@ -1,0 +1,130 @@
+// End-to-end tests of the web server (server/app.js + http/api.js), built with demo data
+// and a fake routing engine, so no internet or DataMall key is needed.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import http from 'node:http';
+import zlib from 'node:zlib';
+import { createApp } from '../server/app.js';
+import { createTrafficService } from '../server/services/trafficService.js';
+import { createReportStore } from '../server/services/reportStore.js';
+import { createDemoSource } from '../server/adapters/demoData.js';
+import { makeRoute, makeLink, fakeEngine } from './helpers.js';
+
+let server, base;
+const from = { lat: 1.3530, lon: 103.9450 }, to = { lat: 1.3040, lon: 103.8318 };
+
+// Demo data plus two pretend LTA road links near Tampines, so road names and "nearby" can be tested.
+const source = {
+  ...createDemoSource(),
+  speedBands: async () => [
+    makeLink({ from: [1.3530, 103.9440], to: [1.3530, 103.9460], band: 3, category: 2, roadName: 'TAMPINES AVENUE 5' }),
+    makeLink({ from: [1.2900, 103.8500], to: [1.2900, 103.8520], band: 2, category: 2, roadName: 'CITY ROAD' }),
+  ],
+};
+const fakeGeocoder = {
+  name: 'fake search',
+  search: async q => (q.includes('changi') ? [{ name: 'Changi Airport', address: 'Changi', lat: 1.35, lon: 103.99 }] : []),
+};
+
+before(async () => {
+  const engine = fakeEngine(points => [makeRoute(points.map(p => [p.lat, p.lon]), 60)]);
+  server = createApp({
+    traffic: createTrafficService({ getSource: () => source }),
+    reports: createReportStore(),
+    engine,
+    keys: { hasKey: () => false, setKey: async () => ({ hasKey: false }) },
+    geocoder: fakeGeocoder,
+    publicDir: path.resolve(import.meta.dirname, '../public'),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+});
+after(() => server.close());
+
+const post = (url, body, headers = {}) =>
+  fetch(base + url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+
+test('GET /api/status reports demo mode and counts', async () => {
+  const s = await (await fetch(`${base}/api/status`)).json();
+  assert.equal(s.mode, 'demo');
+  assert.equal(s.counts.incidents, 4);
+  assert.deepEqual(s.errors, []);
+});
+
+test('POST /api/routes returns scored routes', async () => {
+  const res = await post('/api/routes', { from, to });
+  assert.equal(res.status, 200);
+  const { routes } = await res.json();
+  assert.ok(routes.length >= 1);
+  assert.ok(routes[0].summary.totalS > 0);
+  assert.equal(routes[0].segTimes.length, routes[0].coords.length - 1);
+});
+
+test('POST /api/routes rejects points outside Singapore (400)', async () => {
+  const res = await post('/api/routes', { from: { lat: 0, lon: 0 }, to });
+  assert.equal(res.status, 400);
+  assert.match((await res.json()).error, /inside Singapore/);
+});
+
+test('reports: added from the app, refused from another website', async () => {
+  assert.equal((await post('/api/reports', { kind: 'jam', lat: 1.33, lon: 103.9 }, { origin: 'https://evil.example' })).status, 403);
+  assert.equal((await post('/api/reports', { kind: 'jam', lat: 1.33, lon: 103.9 }, { origin: base })).status, 200);
+  const { reports } = await (await fetch(`${base}/api/reports`)).json();
+  assert.equal(reports.length, 1);
+});
+
+test('POST /api/reroute answers with a decision', async () => {
+  const current = makeRoute([[from.lat, from.lon], [to.lat, to.lon]], 60);
+  const res = await post('/api/reroute', { position: from, to, current });
+  assert.equal(res.status, 200);
+  const d = await res.json();
+  assert.equal(typeof d.shouldSwitch, 'boolean');
+  assert.ok(d.current.summary.totalS > 0);
+});
+
+test('GET /api/search finds places, and rejects too-short text', async () => {
+  const { results } = await (await fetch(`${base}/api/search?q=changi`)).json();
+  assert.equal(results[0].name, 'Changi Airport');
+  assert.equal((await fetch(`${base}/api/search?q=a`)).status, 400);
+});
+
+test('GET /api/place names a clicked point after the nearest road', async () => {
+  const p = await (await fetch(`${base}/api/place?lat=1.35305&lon=103.9450`)).json();
+  assert.equal(p.label, 'Near Tampines Avenue 5');
+  const nowhere = await (await fetch(`${base}/api/place?lat=1.45&lon=103.70`)).json();
+  assert.equal(nowhere.label, '1.45000, 103.70000');
+});
+
+test('GET /api/traffic?near=… sends only the area around a point', async () => {
+  const all = await (await fetch(`${base}/api/traffic`)).json();
+  const near = await (await fetch(`${base}/api/traffic?near=1.3530,103.9450&radiusKm=3`)).json();
+  assert.equal(near.area.type, 'nearby');
+  assert.deepEqual(near.roads.map(r => r[6]), ['TAMPINES AVENUE 5']);
+  assert.ok(near.incidents.length < all.incidents.length);
+  assert.equal((await fetch(`${base}/api/traffic?near=1.3530,103.9450&radiusKm=50`)).status, 400);
+});
+
+test('big replies are gzip-compressed when the client allows it', async () => {
+  // A raw request (fetch would unpack the reply and hide the header). Route replies are several KB.
+  const { headers, body } = await new Promise((resolve, reject) => {
+    const req = http.request(`${base}/api/routes`, { method: 'POST', headers: { 'accept-encoding': 'gzip', 'content-type': 'application/json' } }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => resolve({ headers: res.headers, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end(JSON.stringify({ from, to }));
+  });
+  assert.equal(headers['content-encoding'], 'gzip');
+  const unpacked = zlib.gunzipSync(body);
+  assert.ok(JSON.parse(unpacked).routes.length >= 1, 'still readable after unpacking');
+  assert.ok(body.length < unpacked.length / 2, `compressed ${body.length} vs ${unpacked.length} bytes`);
+});
+
+test('the web page is served, but files outside public/ (like .env) are not', async () => {
+  assert.equal((await fetch(`${base}/`)).status, 200);
+  assert.equal((await fetch(`${base}/js/main.js`)).status, 200);
+  assert.notEqual((await fetch(`${base}/..%2f.env`)).status, 200);
+  assert.equal((await fetch(`${base}/api/nope`)).status, 404);
+});

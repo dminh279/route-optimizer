@@ -1,0 +1,115 @@
+# Reroute SG
+
+Picks the fastest driving route in Singapore using **live LTA DataMall traffic** (speed bands, incidents, PUB flood alerts) plus jams and floods reported by drivers, and reroutes during a (simulated) drive.
+
+How it is built, and the rules for changing it: **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**.
+
+---
+
+## Run it
+
+You need **Node.js 21.7 or newer** (check with `node -v`). There is nothing to install: the app uses no npm packages.
+
+```powershell
+cd $HOME\Documents\route-optimizer
+npm start
+```
+
+Then open **http://localhost:3000**. Stop the server with `Ctrl+C`.
+
+While editing code, `npm run dev` restarts the server automatically whenever you save a file.
+
+### Your DataMall key
+Do either one:
+- **In the app:** open the **DataMall key** box, paste the key and click **Save**. It is checked with DataMall first.
+- **In `.env`** (not `.env.example`!): `DATAMALL_ACCOUNT_KEY=yourKeyHere`, with no quotes or spaces, then restart the server.
+
+Without a key the app runs on a few demo items marked "(demo)".
+
+---
+
+## Test it
+
+### Automated tests (no internet or key needed)
+```powershell
+npm test
+```
+43 tests check, among other things:
+- slow traffic makes a route slower
+- a jam on the other side of the road is ignored
+- small roads are not trusted
+- accidents add delay
+- a road block makes the app choose a clear route
+- detours are tried
+- the "switch route?" decision is right
+- DataMall records are read correctly, including paging with `$skip`
+- place search stays in Singapore, waits ≥1 s between requests, and uses its cache
+- the nearby view only sends what is near the point
+- clicked points are named after the nearest road
+- big replies are compressed
+- bad input is rejected, and `.env` can't be downloaded
+
+### Try it by hand (about 10 minutes)
+1. `npm start`. The terminal should say **"Using LIVE LTA DataMall data"** and **"Traffic loaded: …143,000 road links…"**.
+2. Open http://localhost:3000/api/status. You should see `"mode":"live"` and `"errors":[]`. If you see an error like `HTTP 401`, the key is wrong.
+3. Open http://localhost:3000. The status box should say **Live · Whole island: … roads drawn · … incidents**. Under **Traffic shown** it says about **150 KB downloaded**.
+4. **Search:** type `Changi Airport` in **From** and press **Enter**, then pick a result. Type the postal code `238801` in **To**, press Enter, and pick it. Routes appear with times and any hazards passed.
+5. **Pick on the map:** click **📍** next to **To**, then click anywhere on the map. The field changes to "Near <road name>" and the routes update. You can also drag the A or B pin.
+6. **Nearby only:** choose **Nearby only, 3 km**. A dashed circle appears around A, and the download drops to about **5–20 KB**.
+7. **Drive:** click **▶ Simulate drive**. The dot drives, and the circle follows it (the road count in the status box changes).
+8. **Reroute:** while driving, click **🌊 Flood**, then click the route **ahead** of the dot. Within a few seconds you should see **"↪ Rerouted: saves … min, avoids Reported flood."**
+9. Untick **Auto-reroute** and repeat step 8. This time it asks **Switch / Keep**.
+10. Click **Clear reports** when done.
+
+---
+
+## How to read the code
+
+Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Long blocks of code have a comment saying what they do. Suggested reading order:
+
+| # | File | What it does |
+|---|---|---|
+| 1 | `docs/ARCHITECTURE.md` | The map of the whole project: start here |
+| 2 | `server/index.js` | Starting point: builds all the parts and plugs them together |
+| 3 | `server/core/settings.js` | All the "knobs": delays, distances, thresholds |
+| 4 | `server/core/planner.js` | **The decision maker:** best routes, detours, "should I switch?" |
+| 5 | `server/core/scoring.js` | How long a route really takes right now |
+| 6 | `server/core/speedIndex.js` | Finds the LTA road link under each piece of a route |
+| 6b | `server/core/linkGrid.js` | The "street directory" behind nearby lookups and road names |
+| 7 | `server/core/hazards.js` | Turns incidents, floods and reports into "hazards" with a delay |
+| 8 | `server/core/geo.js` | Distance and direction maths |
+| 9 | `server/adapters/datamall.js` | Talks to LTA DataMall and converts its records |
+| 10 | `server/adapters/osrm.js` | Talks to the routing engine |
+| 11 | `server/adapters/demoData.js` | Pretend data when there's no key |
+| 11b | `server/adapters/nominatim.js` | Place search by name or postal code (OpenStreetMap) |
+| 12 | `server/services/trafficService.js` | Keeps traffic fresh, picks roads to draw |
+| 13 | `server/services/reportStore.js` | Driver reports (shared, expire after 1 h) |
+| 14 | `server/services/keyService.js` | Checks and saves your DataMall key |
+| 15 | `server/http/api.js` | The list of things the page can ask the server |
+| 16 | `server/app.js`, `server/http/*.js` | The web server, input checks, sending files |
+| 17 | `server/config.js`, `server/lib/*.js` | Reading `.env`, the cache, error types |
+| 18 | `public/js/main.js` | The page's conductor: connects clicks, server, map and sidebar |
+| 19 | `public/js/mapView.js`, `panel.js` | Drawing the map / the sidebar |
+| 20 | `public/js/drive.js` | The pretend drive and live rerouting |
+| 21 | `public/js/api.js`, `util.js` | Talking to the server; small helpers |
+| 22 | `test/*.test.js` | The automated tests, each named in plain English |
+
+---
+
+## Settings (`.env`)
+```
+DATAMALL_ACCOUNT_KEY=...     your LTA DataMall AccountKey
+PORT=3000                    optional: another port
+ROUTING_URL=https://...      optional: your own OSRM server
+```
+Behaviour settings (delays, distances, refresh times) are in `server/core/settings.js`.
+
+## Troubleshooting
+| Problem | Fix |
+|---|---|
+| Still shows **Demo data** | The key must be in `.env` (not `.env.example`). Restart the server after editing `.env`. |
+| `Port 3000 is already in use` | Another copy is running. Close it, or set `PORT=3001` in `.env`. |
+| `DataMall … HTTP 401` | The key is wrong or not active yet. |
+| `Routing engine replied HTTP 429` or "not reachable" | The public OSRM demo server is busy. Wait a minute and try again. |
+| `Search failed: … HTTP 429` | Too many searches. Wait a little; Nominatim allows about 1 per second. |
+| A new feature doesn't work after updating code | Restart the server (`Ctrl+C`, then `npm start`), or use `npm run dev`, which restarts automatically. |

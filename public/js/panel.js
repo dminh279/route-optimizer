@@ -1,0 +1,150 @@
+/* ============================================================================
+   FILE: public/js/panel.js                 LAYER: Screen (browser code)
+
+   IN PLAIN ENGLISH
+   Everything shown in the sidebar on the left: the live/demo status box,
+   the key box, the From/To fields and their search results, the list of
+   routes, the drive button, and the pop-up banner at the top of the map
+   ("Rerouted: saves 5 min").
+   Like mapView.js, this file only displays things. main.js decides when.
+   ============================================================================ */
+
+import { $, escapeHtml, formatMinutes, formatKm, formatBytes } from './util.js';
+
+const time = iso => (iso ? new Date(iso).toLocaleTimeString() : '');
+
+// --- Status box ---------------------------------------------------------------
+/** Shows live/demo state, what is on the map, and how much this device downloaded. */
+export function showStatus(t) {
+  const box = $('dataStatus');
+  box.className = 'status' + (t.mode === 'demo' ? ' demo' : '');
+  const where = t.area?.type === 'nearby' ? `Nearby ${t.area.radiusKm} km` : 'Whole island';
+  const main = t.mode === 'demo'
+    ? '<b>Demo data.</b> Add your DataMall key below for live traffic.'
+    : `<b>Live</b> · ${where}: ${t.roads.length.toLocaleString()} roads drawn · ${t.incidents.length} incidents · ${t.floods.length} flood alerts`;
+  box.innerHTML = `${main} <span class="hint small">(${time(t.updatedAt)})</span>`
+    + t.errors.map(e => `<span class="err small">${escapeHtml(e)}</span>`).join('');
+
+  const s = t.size;
+  $('areaInfo').textContent = s && s.downloaded
+    ? `Last update downloaded ${formatBytes(s.downloaded)} (${formatBytes(s.unpacked)} unpacked).`
+    : '';
+}
+export function showStatusError(message) {
+  $('dataStatus').innerHTML = `<span class="err">${escapeHtml(message)}</span>`;
+}
+
+// --- Key box ------------------------------------------------------------------
+export function showKeyState(hasKey) {
+  $('keyState').textContent = hasKey ? 'Saved' : 'Not set';
+  $('keyState').className = 'pill ' + (hasKey ? 'ok' : 'no');
+  $('keyClear').hidden = !hasKey;
+  if (!hasKey) $('keyBox').open = true;
+}
+export const showKeyMessage = text => { $('keyMsg').textContent = text; };
+
+// --- Trip: From (A) and To (B) ------------------------------------------------
+const fieldIds = { from: { input: 'fromInput', results: 'fromResults', pick: 'fromPick' },
+                   to: { input: 'toInput', results: 'toResults', pick: 'toPick' } };
+
+/** Puts each point's name (or coordinates) into its field. */
+export function showTrip(from, to) {
+  const text = p => (p ? p.label || `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` : '');
+  $('fromInput').value = text(from);
+  $('toInput').value = text(to);
+}
+
+/** What the user typed in a field. */
+export const typedText = which => $(fieldIds[which].input).value.trim();
+
+/** Shows a message (e.g. "Searching…") under a field. */
+export function showResultsMessage(which, message) {
+  const box = $(fieldIds[which].results);
+  box.innerHTML = `<div class="msg">${escapeHtml(message)}</div>`;
+  box.hidden = false;
+}
+
+/** Shows search results under a field; clicking one calls onChoose(place). */
+export function showResults(which, places, onChoose) {
+  if (!places.length) return showResultsMessage(which, 'No places found in Singapore. Try other words, or use 📍 to pick on the map.');
+  const box = $(fieldIds[which].results);
+  box.innerHTML = places.map((p, i) =>
+    `<button type="button" data-i="${i}">${escapeHtml(p.name)}<span class="addr">${escapeHtml(p.address)}</span></button>`).join('');
+  box.hidden = false;
+  box.querySelectorAll('button').forEach(b => { b.onclick = () => onChoose(places[Number(b.dataset.i)]); });
+  box.querySelector('button')?.focus();
+}
+
+export function hideResults(which) { $(fieldIds[which].results).hidden = true; }
+
+/** Highlights the 📍 button of the field being picked on the map (or none). */
+export function showPickMode(which) {
+  for (const w of ['from', 'to']) $(fieldIds[w].pick).classList.toggle('on', w === which);
+  $('tripHint').innerHTML = which
+    ? `Now click the map to set the <b>${which === 'from' ? 'start (A)' : 'end (B)'}</b>.`
+    : 'Type a place and press <b>Enter</b>, or click <b>📍</b> and then the map. You can also drag the A/B pins.';
+}
+
+// --- Route list ---------------------------------------------------------------
+export function hideRoutes() { $('routesCard').hidden = true; }
+export function showRoutesMessage(html) {
+  $('routesCard').hidden = false;
+  $('routes').innerHTML = `<p class="hint">${html}</p>`;
+}
+
+/**
+ * One card per route: total time, length, how much traffic and hazards add,
+ * and which hazards it passes. The fastest is tagged "FASTEST NOW".
+ */
+export function showRoutes(routes, selectedIndex, onSelect) {
+  $('routesCard').hidden = false;
+  if (!routes.length) return showRoutesMessage('No route found between these points.');
+  const best = routes[0].summary.totalS;
+  $('routes').innerHTML = routes.map((r, i) => {
+    const s = r.summary;
+    const trafficDelay = s.withTrafficS - s.freeFlowS;
+    const hazards = [...new Set(r.hits.map(h => h.label))].join(', ');
+    return `<div class="route ${i === selectedIndex ? 'sel' : ''}" data-i="${i}" tabindex="0">
+      <div class="top">
+        <span class="eta">${formatMinutes(s.totalS)}</span>
+        ${i === 0 ? '<span class="tag">FASTEST NOW</span>' : `<span class="meta">+${formatMinutes(s.totalS - best)}</span>`}
+      </div>
+      <div class="meta">${formatKm(s.lengthM)} · empty roads ${formatMinutes(s.freeFlowS)}${trafficDelay >= 30 ? ` · traffic +${formatMinutes(trafficDelay)}` : ''}${r.detour ? ' · detour' : ''}</div>
+      ${r.hits.length ? `<div class="haz">Passes: ${escapeHtml(hazards)} (+${formatMinutes(s.hazardDelayS)})</div>` : ''}
+    </div>`;
+  }).join('');
+  $('routes').querySelectorAll('.route').forEach(el => {
+    el.onclick = () => onSelect(Number(el.dataset.i));
+    el.onkeydown = e => { if (e.key === 'Enter') onSelect(Number(el.dataset.i)); };
+  });
+}
+
+// --- Drive controls -----------------------------------------------------------
+export function setDriving(on) {
+  $('driveBtn').textContent = on ? '■ Stop drive' : '▶ Simulate drive';
+  if (on) showRoutesMessage('Driving the selected route. Traffic is rechecked as you go.');
+}
+export const setDriveInfo = text => { $('driveInfo').textContent = text; };
+
+// --- Report buttons -----------------------------------------------------------
+export function showReportMode(kind) {
+  $('repJam').classList.toggle('on', kind === 'jam');
+  $('repFlood').classList.toggle('on', kind === 'flood');
+}
+
+// --- Banner at the top of the map -----------------------------------------------
+let bannerTimer;
+/** Shows a message. With onAccept, adds "Switch" / "Keep" buttons. autoHideMs hides it after a while. */
+export function showBanner(text, { onAccept, autoHideMs } = {}) {
+  const b = $('banner');
+  b.innerHTML = `<span>${escapeHtml(text)}</span>`
+    + (onAccept ? '<button id="bannerAccept">Switch</button><button id="bannerDismiss" class="ghost">Keep</button>' : '');
+  b.hidden = false;
+  if (onAccept) {
+    $('bannerAccept').onclick = () => { hideBanner(); onAccept(); };
+    $('bannerDismiss').onclick = hideBanner;
+  }
+  clearTimeout(bannerTimer);
+  if (autoHideMs) bannerTimer = setTimeout(hideBanner, autoHideMs);
+}
+export function hideBanner() { $('banner').hidden = true; }

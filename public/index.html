@@ -1,0 +1,133 @@
+<!doctype html>
+<!-- =============================================================================
+     FILE: public/index.html                LAYER: Screen (what you see)
+
+     IN PLAIN ENGLISH
+     The skeleton of the page: the sidebar on the left (status, key box, trip,
+     routes, reports, layers) and the map on the right. It contains no logic.
+     The JavaScript in public/js/ fills it in and makes it work.
+     Every element the code touches has an id="..." so it can be found.
+     ============================================================================= -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reroute SG</title>
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="panel">
+    <!-- Title + refresh button -->
+    <header class="head">
+      <div>
+        <h1>Reroute SG</h1>
+        <p class="sub">Live-traffic routing from LTA DataMall</p>
+      </div>
+      <button id="refreshBtn" class="ghost" title="Refresh traffic data" aria-label="Refresh traffic data">↻</button>
+    </header>
+
+    <!-- Live / demo status, counts and any data problems -->
+    <div id="dataStatus" class="status">Loading traffic…</div>
+
+    <!-- DataMall key box -->
+    <details id="keyBox" class="card">
+      <summary>DataMall key <span id="keyState" class="pill">…</span></summary>
+      <p class="hint">Paste the <b>AccountKey</b> from your DataMall sign-up email. It is checked with DataMall, then saved to the <code>.env</code> file on this computer. It is never shown again or sent anywhere else.</p>
+      <form id="keyForm" class="row">
+        <input id="keyInput" type="password" autocomplete="off" placeholder="Your DataMall AccountKey" aria-label="DataMall AccountKey">
+        <button type="submit">Save</button>
+      </form>
+      <div class="row small">
+        <span id="keyMsg" class="hint"></span>
+        <button id="keyClear" type="button" class="link">Remove key</button>
+      </div>
+    </details>
+
+    <!-- Start (A) and end (B): search by name/postal code, or pick on the map -->
+    <section class="card">
+      <h2>Trip</h2>
+      <form class="field" id="fromForm" autocomplete="off">
+        <span class="dot a">A</span>
+        <input id="fromInput" type="search" placeholder="From: place, address or postal code" aria-label="Start: search for a place, then press Enter">
+        <button id="fromPick" class="ghost icon" type="button" title="Pick the start on the map" aria-label="Pick the start on the map">📍</button>
+      </form>
+      <div id="fromResults" class="results" hidden></div>
+      <form class="field" id="toForm" autocomplete="off">
+        <span class="dot b">B</span>
+        <input id="toInput" type="search" placeholder="To: place, address or postal code" aria-label="End: search for a place, then press Enter">
+        <button id="toPick" class="ghost icon" type="button" title="Pick the end on the map" aria-label="Pick the end on the map">📍</button>
+      </form>
+      <div id="toResults" class="results" hidden></div>
+      <p class="hint small" id="tripHint">Type a place and press <b>Enter</b>, or click <b>📍</b> and then the map. You can also drag the A/B pins.</p>
+      <div class="row">
+        <button id="swapTrip" class="ghost" type="button" title="Swap start and end">⇅ Swap</button>
+        <select id="preset" aria-label="Example trips">
+          <option value="">Example trips…</option>
+          <option value="1.3592,103.9894|1.3331,103.7422">Changi Airport → Jurong East</option>
+          <option value="1.4360,103.7865|1.2820,103.8585">Woodlands → Marina Bay</option>
+          <option value="1.3530,103.9450|1.3040,103.8318">Tampines → Orchard</option>
+          <option value="1.3150,103.7650|1.3420,103.8400">Clementi → Toa Payoh</option>
+        </select>
+        <button id="clearTrip" class="ghost" type="button">Clear</button>
+      </div>
+    </section>
+
+    <!-- Route choices + simulated drive -->
+    <section class="card" id="routesCard" hidden>
+      <h2>Routes</h2>
+      <div id="routes"></div>
+      <div class="row drive">
+        <button id="driveBtn" type="button">▶ Simulate drive</button>
+        <label class="small"><input type="checkbox" id="autoReroute" checked> Auto-reroute</label>
+      </div>
+      <div id="driveInfo" class="hint"></div>
+    </section>
+
+    <!-- Driver reports -->
+    <section class="card">
+      <h2>Report on the map</h2>
+      <p class="hint">Click a button, then click the map. Reports are shared with everyone using this app and expire after 1 hour.</p>
+      <div class="row">
+        <button id="repJam" class="ghost" type="button">🚗 Jam</button>
+        <button id="repFlood" class="ghost" type="button">🌊 Flood</button>
+        <button id="repClear" class="link" type="button">Clear reports</button>
+      </div>
+    </section>
+
+    <!-- How much traffic to download and show -->
+    <section class="card">
+      <h2>Traffic shown</h2>
+      <label><input type="radio" name="area" value="island" checked> Whole island <span class="hint small">(slow roads only)</span></label>
+      <label><input type="radio" name="area" value="nearby"> Nearby only, 3 km <span class="hint small">(all roads, follows the car)</span></label>
+      <p class="hint small" id="areaInfo"></p>
+      <p class="hint small">Route choices always use the whole island's traffic. This only changes what this device downloads and draws.</p>
+    </section>
+
+    <!-- What to show on the map -->
+    <section class="card">
+      <h2>Layers</h2>
+      <label><input type="checkbox" id="lyRoads" checked> Road speeds</label>
+      <label><input type="checkbox" id="lyIncidents" checked> Incidents</label>
+      <label><input type="checkbox" id="lyFloods" checked> Flood alerts</label>
+      <label><input type="checkbox" id="lyReports" checked> Driver reports</label>
+      <div class="legend">
+        <span><i style="background:var(--b1)"></i>&lt;20 km/h</span>
+        <span><i style="background:var(--b3)"></i>20–39</span>
+        <span><i style="background:var(--b5)"></i>40–59</span>
+        <span><i style="background:var(--b7)"></i>60+</span>
+      </div>
+      <p class="hint small">Expressways are always drawn. Other main roads appear only when much slower than usual. Small roads are not used: their LTA readings mostly reflect junctions, not jams.</p>
+    </section>
+
+    <p class="hint small foot">Routing: OSRM public demo server · Map © OpenStreetMap contributors · Traffic: LTA DataMall</p>
+  </aside>
+
+  <main id="map" aria-label="Map"></main>
+  <div id="banner" role="status" hidden></div>
+
+  <!-- Leaflet (the map library) first, then our code. "type=module" lets our files import each other. -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
