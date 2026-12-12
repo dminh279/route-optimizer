@@ -193,6 +193,7 @@ function toRouteView(route) {
     })),
     detour: Boolean(route.detour),
     barriers: route.barriers.map(b => ({ ...b, alongM: r1(b.alongM) })),
+    jams: (route.jams || []).map(j => ({ ...j, fromM: r1(j.fromM), toM: r1(j.toM) })),
     summary: {
       lengthM: Math.round(s.lengthM), freeFlowS: Math.round(s.freeFlowS), withTrafficS: Math.round(s.withTrafficS),
       signalCount: s.signalCount, signalWaitS: Math.round(s.signalWaitS),

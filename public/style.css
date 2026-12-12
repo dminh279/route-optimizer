@@ -157,7 +157,7 @@ button.icon { padding: 6px 8px; line-height: 1; }
 #speedo .bar i { display: block; height: 100%; background: var(--accent); transition: width .2s linear; }
 #speedo .why { font-size: 12px; color: var(--muted); width: 100%; }
 .setting { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 8px 0; }
-#closeAhead { margin-top: 8px; width: 100%; }
+#closeAhead, #jamAhead { margin-top: 8px; flex: 1; }
 .route .sig { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .route.blocked { border-style: dashed; opacity: .85; }
 .route.blocked .eta { color: var(--bad); }

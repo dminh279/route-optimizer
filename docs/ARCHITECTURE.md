@@ -72,7 +72,7 @@ Everything passed between layers uses these simple objects:
 | **RoadSpeed** | `id, roadName, category, band, speedKmh, startLat, startLon, endLat, endLon` | `adapters/datamall.js` |
 | **Incident** | `type, lat, lon, message` | `adapters/datamall.js` |
 | **Flood** | `lat, lon, radiusKm, headline, description, severity, expires` | `adapters/datamall.js` |
-| **Report** | `id, kind ('jam' \| 'flood'), lat, lon, createdAt` | `services/reportStore.js` |
+| **Report** | `id, kind ('jam' \| 'flood' \| 'closure'), lat, lon, createdAt` | `services/reportStore.js` |
 | **Hazard** | `source, type, label, lat, lon, radiusM, delayS, detail` | `core/hazards.js` (from incidents + floods + reports) |
 | **FaultyLight** | `alarmId, nodeId, type ('Blackout' \| 'Flashing Yellow'), lat, lon, maintenance, message` | `adapters/datamall.js` |
 | **SignalHead** | `lat, lon` (one traffic-light head) | `adapters/datamall.js` (from the TrafficLight map layer) |
@@ -92,7 +92,8 @@ Everything passed between layers uses these simple objects:
 3. `core/planner.js → planRoutes`:
    - asks the routing engine (`adapters/osrm.js`) for up to 3 alternatives. OSRM's answers never change (normal-traffic weights), so the adapter **remembers** them for an hour: re-planning the same trip when traffic refreshes sends no request.
    - scores each one (`core/scoring.js`): every ~20 m piece is matched to an LTA link going the same direction (`core/speedIndex.js`); slow traffic makes the piece slower, and hazards the route runs into add minutes
-     - **no double counting:** a slow-traffic hazard (accident, breakdown, jam, faulty light) adds only the part of its estimated delay that LTA's live speed does *not* already show on the 1 km before it. "Avoid" hazards (floods, road blocks, closures) always count in full.
+     - **no double counting:** a slow-traffic hazard (accident, breakdown, faulty light) adds only the part of its estimated delay that LTA's live speed does *not* already show on the 1 km before it. "Avoid" hazards (floods, road blocks, closures) always count in full.
+     - **reported jams are slow stretches**, not a fixed penalty (see "Jams" below).
      - **live coverage:** each route says what share of it has a live LTA speed (the rest uses normal-traffic times, so its estimate is less certain). The route cards show it.
    - if the best route still has a big problem, either a costly hazard (5+ min) **or a bad jam with no incident reported** (a 1.5 km stretch taking 3+ min longer than normal), it asks for two detours around the worst one, one on each side, **both at once**
    - detours and the closure search are **optional** requests: they share one 8 s time budget, and the same request is never sent twice in one round. If one fails or runs out of time, the answer says the search was incomplete.
@@ -144,6 +145,16 @@ Everything passed between layers uses these simple objects:
 - **Where the car stops:** where the route *enters* the closure's 40 m circle, worked out exactly, even in the middle of a long piece of road (OSRM pieces on straight roads can be hundreds of metres).
 - **Starting inside a hazard's circle** (a car right next to a closure, or already in a jam): the route may drive **away** from it freely, but if it heads further **in** (≥ 10 m closer to the centre than the start), the closure blocks it right there, so the car stays put. Leaving the circle and coming back later counts as running into it.
 
+### Jams (a road suddenly getting slow)
+- **Real jams** come from LTA's live speeds (updated every 5 min). They slow the car down on that road, and when the data changes, a driving car looks for a faster way.
+- **Reported jams** (🚗 Jam, or **🚗 Jam ahead** while driving) are **slow stretches of road**, much as Google treats a jam as slow road rather than a fixed penalty: the 500 m before the reported spot crawl at 8 km/h (`settings.reports.jam.crawl`). `scoring.js → crawlThroughJams`:
+  - finds where the route passes the spot, and gives every piece of road in the 500 m before it a crawling driving time. Never faster than it already was, so a road LTA already shows crawling adds nothing extra, and two reports on one queue don't count twice;
+  - the jam's delay is the extra time that adds (≈ 3 min on a 60 km/h road), shown on the route card ("Passes: Reported jam (+3 min)"), and the stretch is drawn red;
+  - the route also lists where the car crawls (`jams: [{ fromM, toM }]`), so the speedometer can say **"Slowing down: jam ahead"** and **"Crawling: reported jam"**.
+- Because the planner and the car use the same slow times, the car really crawls, and the drive takes as long as the plan says (tested: within 15%).
+- **Rerouting:** a new jam changes the traffic picture, so a driving car looks for a faster way at once. It switches only if going round saves at least 1 minute; otherwise it stays and crawls through. When a switch is offered (Auto-reroute off), the car already uses the fresh timings, so **Keep** means it really drives into the jam.
+- Limit: a long piece of road that is only partly in the queue is slowed as a whole, in proportion. So at the queue's two ends the car may move a little faster than 8 km/h.
+
 ### Driving physics (the simulated car, `public/js/motion.js`)
 Every 0.1 s of simulated time the car works out the speed it **may** go, then speeds up or slows towards it, never faster than a real car can.
 - **The allowed speed is the lowest of:**
@@ -155,7 +166,7 @@ Every 0.1 s of simulated time the car works out the speed it **may** go, then sp
 - **Speeding up:** 2.5 m/s² from standstill, fading as speed rises (a = 2.5 × (1 − v / 180 km/h)), so speed builds up progressively on a straight.
 - **Slowing down:** planned at a comfortable 2.5 m/s². Up to 6 m/s² only if something appears suddenly, like a closure placed just ahead.
 - **Traffic lights:** if the light ahead is red or amber, the car plans to stop at the line. If it turns green first, it carries on. On green, once the car is too close to stop comfortably, it **commits** and drives through, as a real driver would at amber.
-- **Speedometer:** the sidebar shows the speed, a bar up to your top speed, and **why**: "Speeding up", "Slowing for a bend", "Keeping to the traffic speed", "Braking for a red light", etc.
+- **Speedometer:** the sidebar shows the speed, a bar up to your top speed, and **why**: "Speeding up", "Slowing for a bend", "Keeping to the traffic speed", "Slowing down: jam ahead", "Crawling: reported jam", "Braking for a red light", etc.
 - **Playback vs top speed:** *Playback* (1×–120×) makes the simulation run faster; *Top speed* is how fast the driver is willing to go.
 - **Planned vs simulated time:** the server's route time uses traffic speeds and average light waits. The simulated drive adds the time spent speeding up and braking, so it usually takes a little longer than planned.
 
