@@ -20,10 +20,13 @@ const MAX_REPORTS = 500;
 export function createReportStore({ now = () => Date.now() } = {}) {
   let reports = [];
   let nextId = 1;
+  let version = 0; // goes up whenever the list changes
   const lifetimeMs = SETTINGS.reportLifetimeMin * 60_000;
   const removeOld = () => {
     const cutoff = now() - lifetimeMs;
+    const before = reports.length;
     reports = reports.filter(r => r.createdAt >= cutoff);
+    if (reports.length !== before) version++;
   };
 
   return {
@@ -38,6 +41,7 @@ export function createReportStore({ now = () => Date.now() } = {}) {
       if (reports.length >= MAX_REPORTS) reports.shift(); // drop the oldest
       const report = { id: nextId++, kind, ...point, createdAt: now() };
       reports.push(report);
+      version++;
       return report;
     },
 
@@ -51,11 +55,20 @@ export function createReportStore({ now = () => Date.now() } = {}) {
     remove(id) {
       const before = reports.length;
       reports = reports.filter(r => r.id !== Number(id));
-      return reports.length < before;
+      if (reports.length === before) return false;
+      version++;
+      return true;
     },
 
     clear() {
+      if (reports.length) version++;
       reports = [];
+    },
+
+    /** A number that changes whenever reports are added, removed or expire. */
+    version() {
+      removeOld();
+      return version;
     },
   };
 }

@@ -11,7 +11,7 @@
  │  SCREEN: map + sidebar + pretend drive                              │
  │  main.js ─ mapView.js ─ panel.js ─ drive.js ─ motion.js ─ api.js    │
  └───────────────────────────────▲──────────┬──────────────────────────┘
-              SHARED (shared/): signalTiming.js, the traffic-light rules
+              SHARED (shared/): signalTiming.js (traffic-light rules), geo.js (map maths)
               used by BOTH the browser (countdowns, car) and the server (route timing)
                                  │  JSON    │  /api/routes, /api/reroute, ...
  ┌───────────────────────── SERVER  (server/) ─────────────────────────┐
@@ -44,7 +44,7 @@ Think of a restaurant:
 | **HTTP** | `server/app.js`, `server/http/` | Turns web requests into calls and replies, checks input | Stays thin: check input → call Brain/Services → shape the reply |
 | **Services** | `server/services/` | Keeps traffic fresh, stores reports, handles the key | The only place that holds state (memory, `.env`) |
 | **Brain** | `server/core/` | Scores routes, picks the best, decides when to reroute | **Pure**: no internet, no files, no clock. Everything comes in as arguments. |
-| **Shared** | `shared/` | Rules both sides must agree on (today: when a simulated light is red/green) | Pure, **no imports at all**, so it runs unchanged in Node and the browser (served at `/shared/…`) |
+| **Shared** | `shared/` | Rules and maths both sides must agree on (when a simulated light is red/green; distances and bearings) | Pure, **no imports at all**, so it runs unchanged in Node and the browser (served at `/shared/…`) |
 | **Adapters** | `server/adapters/` | Talks to DataMall and OSRM, converts their formats | The **only** place that knows an outside service's format |
 | **Setup** | `server/index.js`, `server/config.js` | Builds the real parts and plugs them together | The only place that chooses real services vs fakes |
 
@@ -90,11 +90,14 @@ Everything passed between layers uses these simple objects:
 1. You pick A and B. `public/js/main.js` calls `api.routes(A, B)` → `POST /api/routes`.
 2. `server/http/api.js` checks both points are in Singapore, then gets the current traffic from `trafficService` (speed lookup grid + incidents + floods) and the reports from `reportStore`, and turns them into one hazard list (`core/hazards.js`).
 3. `core/planner.js → planRoutes`:
-   - asks the routing engine (`adapters/osrm.js`) for up to 3 alternatives
-   - scores each one (`core/scoring.js`): every ~20 m piece is matched to an LTA link going the same direction (`core/speedIndex.js`); slow traffic makes the piece slower, and nearby hazards add minutes
-   - if the best route still hits a costly hazard (5+ min), it asks for two detours, one passing on each side of it
+   - asks the routing engine (`adapters/osrm.js`) for up to 3 alternatives. OSRM's answers never change (normal-traffic weights), so the adapter **remembers** them for an hour: re-planning the same trip when traffic refreshes sends no request.
+   - scores each one (`core/scoring.js`): every ~20 m piece is matched to an LTA link going the same direction (`core/speedIndex.js`); slow traffic makes the piece slower, and hazards the route runs into add minutes
+     - **no double counting:** a slow-traffic hazard (accident, breakdown, jam, faulty light) adds only the part of its estimated delay that LTA's live speed does *not* already show on the 1 km before it. "Avoid" hazards (floods, road blocks, closures) always count in full.
+     - **live coverage:** each route says what share of it has a live LTA speed (the rest uses normal-traffic times, so its estimate is less certain). The route cards show it.
+   - if the best route still has a big problem, either a costly hazard (5+ min) **or a bad jam with no incident reported** (a 1.5 km stretch taking 3+ min longer than normal), it asks for two detours around the worst one, one on each side, **both at once**
+   - detours and the closure search are **optional** requests: they share one 8 s time budget, and the same request is never sent twice in one round. If one fails or runs out of time, the answer says the search was incomplete.
    - removes duplicates and sorts fastest first
-4. The server replies with the routes. The page lists them and draws them.
+4. The server replies with the routes and `trafficVersion` (which traffic picture they were planned with). The page lists them and draws them. If you change A or B again before the answer comes, only the newest answer is shown.
 
 ### Choosing A and B
 - **Search:** type a name, address or postal code and press Enter → `GET /api/search` → `adapters/nominatim.js` (Singapore only, max 1 request/second, cached). Pick a result.
@@ -134,11 +137,12 @@ Everything passed between layers uses these simple objects:
 - **Searching around closures** (`planner.js → searchAroundClosures`). The public routing server can't be told "avoid this road", so when every candidate is closed the planner *steers* it:
   - It asks for routes passing 900 m to each side of the first closure.
   - Any that hit another closure get steered around that one too: up to 3 steps deep, at most 8 requests.
-  - The first open route wins.
-- **No way through:** if no open route is found, the app says so, both when planning and while driving, and the car waits at the closure.
-  - It's "we couldn't find one", not a proof. With our own road graph and A*, closed roads would simply be removed, and "no way" would be certain.
+  - The first open route wins. Both sides are asked at the same time, and the whole search shares the 8 s budget for optional requests.
+- **No open route found:** if no open route is found, the app says so, both when planning and while driving, and the car waits at the closure.
+  - It's "we couldn't find one", not a proof, and the wording says so. If some of the search could not be done (the routing server failed or was too slow), the message says that too, instead of pretending the roads are all closed. With our own road graph and A*, closed roads would simply be removed, and "no way" would be certain.
 - **Lifting a closure:** click a ⛔ and choose **Lift this closure** (`DELETE /api/reports?id=…`). The trip is re-planned, or a waiting car rechecks at once and drives on if the road is open.
-- **Starting inside a closure:** a hazard that already surrounds the *start* of a route is ignored, so a car stopped at a closure can always drive away from it.
+- **Where the car stops:** where the route *enters* the closure's 40 m circle, worked out exactly, even in the middle of a long piece of road (OSRM pieces on straight roads can be hundreds of metres).
+- **Starting inside a hazard's circle** (a car right next to a closure, or already in a jam): the route may drive **away** from it freely, but if it heads further **in** (≥ 10 m closer to the centre than the start), the closure blocks it right there, so the car stays put. Leaving the circle and coming back later counts as running into it.
 
 ### Driving physics (the simulated car, `public/js/motion.js`)
 Every 0.1 s of simulated time the car works out the speed it **may** go, then speeds up or slows towards it, never faster than a real car can.
@@ -156,9 +160,12 @@ Every 0.1 s of simulated time the car works out the speed it **may** go, then sp
 - **Planned vs simulated time:** the server's route time uses traffic speeds and average light waits. The simulated drive adds the time spent speeding up and braking, so it usually takes a little longer than planned.
 
 ### Rerouting while driving
-1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), with the driving physics above. When a new route arrives, the car's clock **and its current speed** carry on, so the lights don't jump and the car keeps rolling. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position and **the part of the route still ahead**.
-2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic, plans fresh routes from the car's position, and says **switch** only if the best new route saves at least 1 minute. It also gives the reason ("avoids Accident").
+1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), with the driving physics above. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position, **the part of the route still ahead**, and the `trafficVersion` it last looked with.
+2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic.
+   - **Only if something changed** since the last look (a feed was re-downloaded, or a report was added, lifted or expired) does it plan fresh routes from the car's position. If nothing changed, the best route then is still the best one the planner can find now, so asking the routing engine again would only cost a request. A recheck that changes nothing takes ~10 ms and sends nothing to OSRM.
+   - It says **switch** only if the best new route saves at least 1 minute (or the current one is closed). It also gives the reason ("avoids Accident").
 3. The page switches straight away (with "Auto-reroute" ticked) or asks you first.
+4. **Taking over a new route** (`motion.js → continueOn`): the car keeps driving while the server thinks (at 120×, 2 s of waiting is 4 simulated minutes). So the new route takes over from where the car **really** is when the answer arrives, at its real speed and clock: nothing is replayed, it doesn't jump, and its red-light stops are not counted twice. If the car has already driven past the turn the new route takes (a slow answer, or **Switch** clicked long after it was offered), the switch is refused, and it looks again from the car's real position.
 
 ---
 
@@ -194,7 +201,7 @@ Two parts work together:
 2. **Live traffic: our Brain (`core/planner.js`).**
    - **Generate:** take OSRM's 1–4 candidate routes.
    - **Re-score:** time every ~20 m piece with live LTA speeds, then add hazard delays.
-   - **Perturb:** if the best route hits a big problem, force detours on each side of it and keep any that are better. This is a small **local-search** step: take the current best answer, nudge it, and keep the nudge if it improves.
+   - **Perturb:** if the best route hits a big problem (a costly hazard, or a bad jam that OSRM's normal-traffic alternatives didn't avoid), force detours on each side of the worst one and keep any that are better. This is a small **local-search** step: take the current best answer, nudge it, and keep the nudge if it improves.
 
 **Limit of this approach:** the truly fastest route under today's traffic might not be among OSRM's candidates. Two ways to fix it:
 
@@ -230,6 +237,9 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 - **Traffic-light phases are simulated**, not real: the countdowns show a realistic timetable, not what the real light is doing. A route through a junction on a non-expressway flyover may count a light it doesn't actually stop at.
 - **Nominatim's free service allows about 1 search per second**, and its coverage of building names is less complete than OneMap's.
 - **Incidents have no direction field.** An incident on the other side of an expressway (within 30 m) is still counted. The direction is only in the message text ("towards Tuas"), which we don't read yet.
-- **Delay values are estimates** (`incidentDelayS` in `settings.js`), not measured.
+- **Delay values are estimates** (`incidentDelayS` in `settings.js`), not measured. They are not added on top of a queue LTA already measures, but they have never been checked against real trip times: that would need recorded traffic and recorded trips.
+- **"No open route found" is not a proof.** The closure search tries at most 8 detours in 8 s.
+- **Road matching is approximate:** an LTA link counts if it is within 25 m and points the same way (within 40°). Two parallel roads going the same way can be mixed up. Matching LTA links to OpenStreetMap roads once (needed for option A or B in section 7) would fix this.
 - **Reports are kept in memory**, so restarting the server clears them.
-- **The pretend drive runs 30x real time** and rechecks every 15 real seconds (about 7.5 simulated minutes).
+- **Built for one person on their own computer.** The server only listens on 127.0.0.1, and changes (key, reports) are refused from other websites. Anyone who can reach the server can still add or lift closures for everyone: putting it online would need accounts and rate limits first (section 8, "Real users").
+- **Traffic refreshes pause while the tab is hidden**, so a forgotten tab doesn't keep the server downloading from DataMall. Coming back to the tab refreshes at once.

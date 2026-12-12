@@ -12,9 +12,11 @@
                         ├──► panel.js   (updates the sidebar)
                         └──► drive.js   (the pretend drive)
 
-   It also reloads traffic every 2 minutes, re-plans your trip when traffic
-   changes, (in "Nearby only" mode) keeps the traffic area centred on the car,
-   and shows the simulated traffic-light countdowns your settings ask for.
+   It also reloads traffic every 2 minutes (not while the tab is hidden: a
+   forgotten tab would otherwise keep the server downloading ~2.8 MB from
+   DataMall every 5 minutes), re-plans your trip when traffic changes, (in
+   "Nearby only" mode) keeps the traffic area centred on the car, and shows
+   the simulated traffic-light countdowns your settings ask for.
    ============================================================================ */
 
 import { $, escapeHtml, distanceM } from './util.js';
@@ -34,12 +36,15 @@ const state = {
   from: null,          // start point { lat, lon, label }
   to: null,            // end point { lat, lon, label }
   routes: [],          // route choices from the server, fastest first
+  trafficVersion: null, // which traffic picture those routes were planned with (handed to the drive)
   selected: 0,         // which route is selected
   pickMode: null,      // 'from' | 'to' while picking a point on the map
   reportMode: null,    // 'jam' | 'flood' while placing a report
   area: 'island',      // 'island' | 'nearby': how much traffic to download and draw
   areaCenter: null,    // centre of the last nearby download
   areaFetchedAt: 0,
+  trafficAt: 0,        // when traffic was last loaded
+  driving: false,      // the drive controls are showing (stays true until the screen is tidied up)
   carPos: null,        // the pretend car's position while driving
   noWayThrough: false, // every route found runs into a closed road
 };
@@ -64,7 +69,7 @@ async function refreshTraffic({ replan = true } = {}) {
     showReports(t.reports);
     mapView.drawArea(near, NEARBY_KM * 1000);
     state.areaCenter = near;
-    state.areaFetchedAt = Date.now();
+    state.areaFetchedAt = state.trafficAt = Date.now();
     panel.showStatus(t);
   } catch (e) {
     return panel.showStatusError(`Could not load traffic: ${e.message}`);
@@ -190,25 +195,33 @@ $('clearTrip').onclick = () => { clearTrip(); $('preset').value = ''; };
 
 // ---------------------------------------------------------------------------
 // PART 3: Planning routes.
+// Several plans can be on their way at once (you drag a pin twice, traffic refreshes…).
+// Only the newest one's answer is shown, even if an older one arrives later.
 // ---------------------------------------------------------------------------
+let latestPlan = 0;
 async function planRoutes({ fit = true } = {}) {
   if (!state.from || !state.to) return;
+  const myPlan = ++latestPlan;
   if (!state.routes.length) panel.showRoutesMessage('Finding routes…');
   try {
-    const { routes, noWayThrough } = await api.routes(state.from, state.to);
-    if (drive.isDriving()) return; // a drive started while we waited
+    const { routes, noWayThrough, searchIncomplete, trafficVersion } = await api.routes(state.from, state.to);
+    if (myPlan !== latestPlan) return; // a newer plan was asked for meanwhile
+    if (drive.isDriving()) return;     // a drive started while we waited
     state.routes = routes;
+    state.trafficVersion = trafficVersion;
     state.noWayThrough = noWayThrough; // every route found runs into a closed road
+    state.searchIncomplete = searchIncomplete;
     state.selected = 0;
     showRouteChoices({ fit });
   } catch (e) {
+    if (myPlan !== latestPlan) return;
     panel.showRoutesMessage(`<span class="err">Could not get routes: ${escapeHtml(e.message)}</span>`);
   }
 }
 
 function showRouteChoices({ fit = false } = {}) {
   const select = i => { state.selected = i; showRouteChoices(); };
-  panel.showRoutes(state.routes, state.selected, select, { noWayThrough: state.noWayThrough });
+  panel.showRoutes(state.routes, state.selected, select, { noWayThrough: state.noWayThrough, searchIncomplete: state.searchIncomplete });
   mapView.drawRoutes(state.routes, state.selected, { onSelect: select, fit });
 }
 
@@ -253,7 +266,7 @@ const drive = createDriveSimulator({
     panel.setDriveInfo(`Arrived in ${Math.round(elapsedS / 60)} min (simulated) · stopped at ${stopsMade} red light${stopsMade === 1 ? '' : 's'} `
       + `(${Math.round(waitedS / 60)} min waiting) · ${switches} reroute${switches === 1 ? '' : 's'}.`);
   },
-  onMessage: text => panel.showBanner(text, { autoHideMs: text.startsWith('⛔ No way') ? 12000 : 6000 }),
+  onMessage: text => panel.showBanner(text, { autoHideMs: text.startsWith('⛔') ? 12000 : 6000 }),
   autoSwitch: () => $('autoReroute').checked,
   offerSwitch: (text, accept) => panel.showBanner(text, { onAccept: accept }),
 });
@@ -262,14 +275,19 @@ function startDrive() {
   const route = state.routes[state.selected];
   if (!route) return;
   setPickMode(null);
+  state.driving = true;
   panel.setDriving(true);
   panel.setDriveInfo('');
-  drive.start(route, state.to);
+  // The selected route is the planner's best for that traffic picture only if it is the first one.
+  drive.start(route, state.to, state.selected === 0 ? state.trafficVersion : null);
   showTripPoints(); // locks the pins
 }
 
+// Also called when the car ARRIVES: the simulator has already stopped itself then,
+// so check our own flag (not drive.isDriving()) or the screen would never be tidied up.
 function stopDrive() {
-  if (!drive.isDriving()) return;
+  if (!state.driving) return;
+  state.driving = false;
   drive.stop();
   state.carPos = null;
   mapView.removeCar();
@@ -332,7 +350,7 @@ function showDrivingLights(current, lightsAhead) {
 
 /** Not driving, "Every light on my route": count the selected route's lights down in real time. */
 function showRouteLightsIdle() {
-  if (drive.isDriving()) return;
+  if (drive.isDriving() || document.hidden) return;
   const route = state.routes[state.selected];
   if (settings.lightDisplay !== 'route' || !route) { mapView.showLightCountdowns([]); return; }
   const now = Date.now() / 1000;
@@ -424,4 +442,8 @@ $('refreshBtn').onclick = () => refreshTraffic();
 // ---------------------------------------------------------------------------
 refreshKeyState();
 refreshTraffic();
-setInterval(() => refreshTraffic(), TRAFFIC_REFRESH_MS);
+// Every 2 minutes, but only while you can see the page. Coming back to the tab catches up at once.
+setInterval(() => { if (!document.hidden) refreshTraffic(); }, TRAFFIC_REFRESH_MS);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && Date.now() - state.trafficAt > TRAFFIC_REFRESH_MS) refreshTraffic();
+});

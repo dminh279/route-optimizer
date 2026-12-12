@@ -50,13 +50,20 @@ export const SETTINGS = {
     'Miscellaneous': 120,
   },
   defaultIncidentDelayS: 120,
+  incidentAvoidTypes: ['Road Block'], // "avoid" penalties, always counted in full (see below)
+
+  // NO DOUBLE COUNTING. Slow-traffic hazards (accidents, breakdowns, jams, faulty lights):
+  // LTA's live speed often ALREADY shows their queue on the road leading up to them. So a
+  // hazard adds only the part of its delay that live speed does not already add on the last
+  // this-many metres before it. (Floods, road blocks and closures always count in full.)
+  slowdownMeasuredWithinM: 1000,
 
   floodDelayS: 1800,      // PUB says "Avoid": treat a flood as a 30-minute problem
   floodMinRadiusM: 120,   // PUB's circle is a broadcast radius, so use at least 120 m
 
   // Driver reports (the "Jam" / "Flood" buttons). Shared by everyone using this server.
   reports: {
-    jam: { label: 'Reported jam', delayS: 600, radiusM: 80 },
+    jam: { label: 'Reported jam', delayS: 600, radiusM: 80, slowdown: true },
     flood: { label: 'Reported flood', delayS: 1800, radiusM: 120 },
     // A closed road (or a breakdown blocking it): a BARRIER. A route through it is
     // "blocked", not just slow, and the simulated car stops in front of it.
@@ -65,6 +72,10 @@ export const SETTINGS = {
   // Looking for a way around closures: try passing on each side of the closure,
   // then (if that hits another closure) around that one too, a few steps deep.
   closureSearch: { offsetM: 900, maxDepth: 3, maxRequests: 8 },
+  // A route that STARTS inside a hazard's circle (a car stopped next to a closure, or already in a
+  // jam) only counts it if it heads further in: at least this much closer to its centre than the start.
+  // Driving away from it is fine.
+  insideHeadingInM: 10,
   reportLifetimeMin: 60,  // reports disappear after an hour
 
   // --- Traffic lights -----------------------------------------------------------
@@ -99,8 +110,15 @@ export const SETTINGS = {
 
   // --- Choosing and switching routes -------------------------------------------
   alternatives: 3,                 // how many alternative routes to ask the routing engine for
-  detourWhenDelayAtLeastS: 300,    // look for detours if the best route hits a hazard costing 5+ min
-  detourOffsetM: 1200,             // how far to the side of the hazard the detour passes
+  detourWhenDelayAtLeastS: 300,    // look for detours if the best route hits a hazard costing 5+ min...
+  // ...or a JAM: a stretch of about windowM where live traffic adds at least minDelayS
+  // (1.5 km taking 3+ min longer than normal ≈ crawling at under 20 km/h). Only the single worst
+  // problem (hazard or jam) gets detours, so this still costs at most 2 extra requests.
+  jamDetour: { windowM: 1500, minDelayS: 180 },
+  detourOffsetM: 1200,             // how far to the side of the problem the detour passes
+  // Detours and the search around closures are OPTIONAL extra requests. They share one time budget:
+  // when it runs out, planning stops asking and uses what it has (instead of up to 10 × 12 s).
+  optionalRequestsBudgetMs: 8000,
   maxRoutesShown: 4,
   rerouteMinSavingS: 60,           // switch only if the new route saves at least 1 minute
 

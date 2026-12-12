@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-73 tests check, among other things:
+94 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -51,7 +51,12 @@ npm test
 - traffic lights add waiting time only where there is no live speed, and never on expressways; faulty lights become hazards
 - simulated lights go green → amber → red with correct countdowns, crossing directions never both get green, and the average-wait formula matches random arrivals
 - the car drives through on green, stops on red, waits exactly until green, and reports how far the next light is
-- closures block routes, the planner searches around them, "no way through" is reported when it can't, a single closure can be lifted, and the car stops in front of a closure
+- closures block routes, the planner searches around them, "no open route found" is reported when it can't (and says so when part of the search failed), a single closure can be lifted, and the car stops where the road enters the closure
+- a car starting right next to a closure may drive away from it but not into it
+- a hazard's queue that LTA's live speed already shows is not counted twice; live-speed coverage is reported per route
+- a bad jam with no incident reported still triggers detours; optional requests share one time budget and are never sent twice
+- the routing adapter: "no route" (HTTP 400 from OSRM) is an answer, not a failure; broken replies become a clear error; the same question is answered from memory
+- while driving, the server is asked for new routes only when traffic or reports changed; a switch takes over from where the car really is, and a switch that comes too late is refused
 - driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
 - bad input is rejected, and `.env` can't be downloaded
 
@@ -75,7 +80,7 @@ npm test
 9. **Breakdown / closures:**
    - While driving, click **⛔ Close the road ahead**. A ⛔ appears ahead on your route, and within seconds you should see **"↪ Rerouted: the road ahead is closed, taking another way…"**.
    - Click it several times, or place **⛔ Closure**s by hand, to block every way.
-   - When no open way is left, you get **"⛔ No way through"**, and the car stops in front of the closure ("⛔ stopped: road closed ahead"). When not driving, the route cards show **⛔ Closed**.
+   - When no open way is found, you get **"⛔ No open route found"**, and the car stops in front of the closure ("⛔ stopped: road closed ahead"). When not driving, the route cards show **⛔ Closed**. ("Found", not "impossible": the search tries a limited number of detours. It says so if part of the search could not be done.)
    - Click a ⛔ → **Lift this closure**. The car finds the reopened road and drives on.
 10. Untick **Auto-reroute** and repeat step 9. This time it asks **Switch / Keep**.
 11. Click **Clear reports** when done.
@@ -100,9 +105,9 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 7d | `server/core/signalPlan.js` | Gives each junction its simulated light timetable |
 | 7e | `shared/signalTiming.js` | Is a light red or green right now? (used by server AND browser) |
 | 7c | `server/core/svy21.js` | Converts Singapore's map grid (SVY21) to latitude/longitude |
-| 8 | `server/core/geo.js` | Distance and direction maths |
+| 8 | `shared/geo.js` (+ `server/core/geo.js`) | Distance and direction maths, used by server AND browser |
 | 9 | `server/adapters/datamall.js` | Talks to LTA DataMall and converts its records |
-| 10 | `server/adapters/osrm.js` | Talks to the routing engine |
+| 10 | `server/adapters/osrm.js` | Talks to the routing engine (and remembers its answers) |
 | 11 | `server/adapters/demoData.js` | Pretend data when there's no key |
 | 11b | `server/adapters/nominatim.js` | Place search by name or postal code (OpenStreetMap) |
 | 12 | `server/services/trafficService.js` | Keeps traffic fresh, picks roads to draw |
@@ -135,5 +140,6 @@ Behaviour settings (delays, distances, refresh times) are in `server/core/settin
 | `Port 3000 is already in use` | Another copy is running. Close it, or set `PORT=3001` in `.env`. |
 | `DataMall … HTTP 401` | The key is wrong or not active yet. |
 | `Routing engine replied HTTP 429` or "not reachable" | The public OSRM demo server is busy. Wait a minute and try again. |
+| "No open route found … part of the search could not be done" | The routing server did not answer every detour request in time (8 s budget). Try again: answers it did give are remembered, so the retry is quicker. |
 | `Search failed: … HTTP 429` | Too many searches. Wait a little; Nominatim allows about 1 per second. |
 | A new feature doesn't work after updating code | Restart the server (`Ctrl+C`, then `npm start`), or use `npm run dev`, which restarts automatically. |

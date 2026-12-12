@@ -12,10 +12,14 @@
    the app needs no changes.
 
    HAZARD SHAPE
-   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail, blocking }
+   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail, blocking, slowdown }
    blocking = true means the road is CLOSED (a barrier), not just slow: a route
    through it is "blocked". Today only driver-reported closures block. LTA's own
    "Road Block" incidents stay a big delay, because they are often only some lanes.
+   slowdown = true means the delay is just slow traffic (an accident's queue, a
+   jam…). LTA's live speeds may already show that queue, so scoring.js counts
+   only the part of the delay they do not already show. Floods, road blocks and
+   closures are "avoid" penalties: always counted in full.
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
@@ -29,7 +33,7 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
       source: 'faultyLight', type: l.type, label: `Traffic light ${l.type.toLowerCase()}`, lat: l.lat, lon: l.lon,
       radiusM: SETTINGS.faultyLightRadiusM,
       delayS: SETTINGS.faultyLightDelayS[l.type] ?? SETTINGS.defaultFaultyLightDelayS,
-      detail: l.message,
+      detail: l.message, slowdown: true,
     });
   }
 
@@ -39,7 +43,7 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
       source: 'incident', type: i.type, label: i.type, lat: i.lat, lon: i.lon,
       radiusM: SETTINGS.incidentRadiusM,
       delayS: SETTINGS.incidentDelayS[i.type] ?? SETTINGS.defaultIncidentDelayS,
-      detail: i.message,
+      detail: i.message, slowdown: !SETTINGS.incidentAvoidTypes.includes(i.type),
     });
   }
 
@@ -49,7 +53,7 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
       source: 'flood', type: 'Flood', label: 'Flood', lat: f.lat, lon: f.lon,
       radiusM: Math.max(f.radiusKm * 1000, SETTINGS.floodMinRadiusM),
       delayS: SETTINGS.floodDelayS,
-      detail: f.description || f.headline,
+      detail: f.description || f.headline, slowdown: false,
     });
   }
 
@@ -59,7 +63,7 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
     if (!kind) continue;
     hazards.push({
       source: 'report', type: r.kind, label: kind.label, lat: r.lat, lon: r.lon,
-      radiusM: kind.radiusM, delayS: kind.delayS, detail: '', blocking: Boolean(kind.blocking), reportId: r.id,
+      radiusM: kind.radiusM, delayS: kind.delayS, detail: '', blocking: Boolean(kind.blocking), slowdown: Boolean(kind.slowdown), reportId: r.id,
     });
   }
 

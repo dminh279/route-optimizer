@@ -13,10 +13,10 @@
      - road names: what road is closest to the point I clicked?
    ============================================================================ */
 
-import { toMetres, distanceToSegmentM, bearingDeg } from './geo.js';
+import { toMetres, distanceToSegmentM, bearingDeg, M_PER_DEG_LAT } from './geo.js';
 
 const CELL_DEG = 0.002;                 // one map square ≈ 222 m × 222 m
-const CELL_M = CELL_DEG * 111320;
+const CELL_M = CELL_DEG * M_PER_DEG_LAT;
 const toCell = deg => Math.floor(deg / CELL_DEG);
 const cellKey = (row, col) => `${row}:${col}`;
 

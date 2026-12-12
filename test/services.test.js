@@ -57,3 +57,19 @@ test('map drawing: expressways always, other main roads only when much slower th
   ]);
   assert.deepEqual(rows.map(r => r[6]), ['PIE', 'JAMMED ROAD']);
 });
+
+test('reports: a version number that changes whenever the list changes (so reroutes know to look again)', () => {
+  let time = 0;
+  const store = createReportStore({ now: () => time });
+  const v0 = store.version();
+  const r = store.add({ kind: 'jam', lat: 1.3, lon: 103.8 });
+  const v1 = store.version();
+  assert.notEqual(v1, v0);
+  assert.equal(store.version(), v1, 'reading does not change it');
+  store.remove(r.id);
+  assert.notEqual(store.version(), v1);
+  store.add({ kind: 'jam', lat: 1.3, lon: 103.8 });
+  const v3 = store.version();
+  time += 61 * 60_000; // the report expires
+  assert.notEqual(store.version(), v3);
+});
