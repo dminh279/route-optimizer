@@ -7,7 +7,7 @@ import http from 'node:http';
 import zlib from 'node:zlib';
 import { createApp } from '../server/app.js';
 import { createTrafficService } from '../server/services/trafficService.js';
-import { createReportStore } from '../server/services/reportStore.js';
+import { createReportBook } from '../server/services/reportStore.js';
 import { createDemoSource } from '../server/adapters/demoData.js';
 import { makeRoute, makeLink, fakeEngine } from './helpers.js';
 
@@ -35,7 +35,7 @@ before(async () => {
   engine = fakeEngine(points => [makeRoute(points.map(p => [p.lat, p.lon]), 60)]);
   server = createApp({
     traffic: createTrafficService({ getSource: () => source }),
-    reports: createReportStore(),
+    reports: createReportBook(),
     engine,
     keys: { hasKey: () => false, setKey: async () => ({ hasKey: false }) },
     geocoder: fakeGeocoder,

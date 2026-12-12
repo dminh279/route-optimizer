@@ -71,6 +71,7 @@ async function refreshTraffic({ replan = true } = {}) {
     state.areaCenter = near;
     state.areaFetchedAt = state.trafficAt = Date.now();
     panel.showStatus(t);
+    panel.showReportScope(t.reportsArePrivate);
   } catch (e) {
     return panel.showStatusError(`Could not load traffic: ${e.message}`);
   }
@@ -412,7 +413,10 @@ for (const [id, layer] of [['lyRoads', 'roads'], ['lyIncidents', 'incidents'], [
 // PART 7: DataMall key box.
 // ---------------------------------------------------------------------------
 async function refreshKeyState() {
-  try { panel.showKeyState((await api.keyStatus()).hasKey); } catch { /* status box shows server problems */ }
+  try {
+    const { hasKey, canChange } = await api.keyStatus();
+    panel.showKeyState(hasKey, canChange !== false);
+  } catch { /* status box shows server problems */ }
 }
 
 async function saveKey(key) {

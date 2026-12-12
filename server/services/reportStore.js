@@ -9,6 +9,12 @@
 
    Reports are kept in memory only, so restarting the server clears them.
    A real app would store them in a database; only this file would change.
+
+   WHOSE REPORTS (createReportBook, at the bottom):
+     - on your own computer: one list, shared by everyone using this server
+     - HOSTED online: every visitor (browser) gets a PRIVATE list. Anyone can
+       try closures and jams, but they only change their own routes, never
+       someone else's. (Shared reports online would need accounts first.)
    ============================================================================ */
 
 import { SETTINGS } from '../core/settings.js';
@@ -17,7 +23,7 @@ import { ValidationError } from '../lib/errors.js';
 
 const MAX_REPORTS = 500;
 
-export function createReportStore({ now = () => Date.now() } = {}) {
+export function createReportStore({ now = () => Date.now(), maxReports = MAX_REPORTS } = {}) {
   let reports = [];
   let nextId = 1;
   let version = 0; // goes up whenever the list changes
@@ -38,7 +44,7 @@ export function createReportStore({ now = () => Date.now() } = {}) {
       const point = { lat: Number(lat), lon: Number(lon) };
       if (!inSingapore(point)) throw new ValidationError('Reports must be inside Singapore.');
       removeOld();
-      if (reports.length >= MAX_REPORTS) reports.shift(); // drop the oldest
+      if (reports.length >= maxReports) reports.shift(); // drop the oldest
       const report = { id: nextId++, kind, ...point, createdAt: now() };
       reports.push(report);
       version++;
@@ -69,6 +75,35 @@ export function createReportStore({ now = () => Date.now() } = {}) {
     version() {
       removeOld();
       return version;
+    },
+  };
+}
+
+/**
+ * Which report list a request uses: forVisitor(id) → a report store.
+ * privatePerVisitor = false: everyone shares one list. true: each visitor id has its own
+ * (at most maxVisitors lists are kept; the one used longest ago is forgotten first).
+ */
+export function createReportBook({
+  privatePerVisitor = false,
+  maxVisitors = SETTINGS.hosted.privateReportsMaxVisitors,
+  maxReportsEach = SETTINGS.hosted.privateReportsMaxEach,
+  now,
+} = {}) {
+  const shared = createReportStore({ now });
+  const byVisitor = new Map(); // visitor id → store, used longest ago first
+  return {
+    privatePerVisitor,
+    forVisitor(id) {
+      if (!privatePerVisitor) return shared;
+      let store = byVisitor.get(id);
+      if (store) byVisitor.delete(id); // re-added below, as the most recently used
+      else {
+        if (byVisitor.size >= maxVisitors) byVisitor.delete(byVisitor.keys().next().value);
+        store = createReportStore({ now, maxReports: maxReportsEach });
+      }
+      byVisitor.set(id, store);
+      return store;
     },
   };
 }

@@ -126,6 +126,17 @@ export const SETTINGS = {
   // (traffic light map: once a day, because LTA updates that layer only occasionally)
   refreshMinutes: { speedBands: 5, incidents: 2, floods: 3, faultyLights: 2, trafficLightMap: 24 * 60 },
 
+  // --- Hosted online (see server/config.js, "HOSTED MODE") ----------------------
+  hosted: {
+    // Requests per minute. A simulated drive at 120× rechecks about 12 times a minute.
+    perVisitorPerMinute: { routing: 30, search: 10, reports: 20, other: 120 },
+    // For all visitors together: protects the free routing and search services even if
+    // someone fakes their address to get round the per-visitor limit.
+    allVisitorsPerMinute: { routing: 150, search: 40 },
+    privateReportsMaxVisitors: 2000, // private report lists kept in memory (oldest forgotten first)
+    privateReportsMaxEach: 50,
+  },
+
   // Requests outside this box are rejected (it covers mainland Singapore and nearby islands).
   singaporeBounds: { minLat: 1.13, maxLat: 1.48, minLon: 103.55, maxLon: 104.1 },
 };

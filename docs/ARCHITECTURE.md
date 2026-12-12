@@ -162,10 +162,20 @@ Every 0.1 s of simulated time the car works out the speed it **may** go, then sp
 ### Rerouting while driving
 1. `public/js/drive.js` moves the car along the route (via `motion.js`) at the chosen playback speed (1×–120×, changeable while driving), with the driving physics above. The map can **follow the car**; dragging the map pauses that. Every 3 simulated minutes (at most every 5 s and at least every 60 s of real time), and right away when traffic or reports change, it sends `POST /api/reroute` with the car's position, **the part of the route still ahead**, and the `trafficVersion` it last looked with.
 2. `core/planner.js → decideReroute` re-scores that remaining part with the newest traffic.
-   - **Only if something changed** since the last look (a feed was re-downloaded, or a report was added, lifted or expired) does it plan fresh routes from the car's position. If nothing changed, the best route then is still the best one the planner can find now, so asking the routing engine again would only cost a request. A recheck that changes nothing takes ~10 ms and sends nothing to OSRM.
+   - **Only if something changed** since the last look (a feed was re-downloaded, or a report was added, lifted or expired) does it plan fresh routes from the car's position. If nothing changed, a fresh look almost never finds anything better: in 12 live checks (3 trips, from 20/40/60/80% of the way) it found nothing better 12 times. It is not a guarantee, though: OSRM's suggestions depend on where you start, so a look from further along *could* occasionally find a better road. Skipping it saves a request every few seconds; a recheck that changes nothing takes ~10 ms and sends nothing to OSRM.
    - It says **switch** only if the best new route saves at least 1 minute (or the current one is closed). It also gives the reason ("avoids Accident").
 3. The page switches straight away (with "Auto-reroute" ticked) or asks you first.
 4. **Taking over a new route** (`motion.js → continueOn`): the car keeps driving while the server thinks (at 120×, 2 s of waiting is 4 simulated minutes). So the new route takes over from where the car **really** is when the answer arrives, at its real speed and clock: nothing is replayed, it doesn't jump, and its red-light stops are not counted twice. If the car has already driven past the turn the new route takes (a slow answer, or **Switch** clicked long after it was offered), the switch is refused, and it looks again from the car's real position.
+
+### Hosted online (Render)
+`render.yaml` tells Render how to run the app. On Render (which always sets `RENDER=true`), or with `HOSTED=true`, the app switches to **hosted mode** (`server/config.js`):
+- **Listens for everyone** (`0.0.0.0`, as Render requires) instead of only this computer.
+- **Key box off.** The key comes from Render's secret settings; `POST /api/key` answers 403, and the page hides the box.
+- **Changes only from the app's own address** (its Render address, `PUBLIC_URL`, or the address the request came to). A page on another site, even `localhost`, is refused.
+- **Private reports** (`reportStore.js → createReportBook`). Each browser sends a random id (`x-visitor-id`, made in `public/js/api.js`) and gets its own report list, so a visitor trying closures only changes their own routes. On your own computer reports stay shared.
+- **Request limits** (`lib/rateLimit.js`, numbers in `settings.hosted`): per visitor per minute (routing 30, search 10, reports 20, other 120), and for all visitors together (routing 150, search 40), so nobody can get the free OSRM and OpenStreetMap services to block the app. Too many → HTTP 429 with a clear message.
+- **`GET /api/health`** answers at once and downloads nothing, for Render's health checks.
+- `CONTACT_EMAIL` (optional) is added to place-search requests, as OpenStreetMap's rules ask.
 
 ---
 
@@ -226,7 +236,7 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 | ERP cost in route choice | An adapter that reads the ERP static dataset, plus a cost in `scoring.js` | Screen, HTTP |
 | More DataMall feeds (road works, faulty traffic lights, VMS) | Converter in `datamall.js`, new source in `hazards.js`, a delay in `settings.js` | Planner, Screen |
 | Saving reports in a database | Replace the inside of `reportStore.js` | Everything else |
-| Real users / hosting online | HTTP layer (accounts, HTTPS), and the key moves to server environment settings | Brain, Adapters |
+| Real users / hosting online | **Done for a demo:** hosted mode (below). Still needed for SHARED reports online: accounts, and a database | Brain, Adapters |
 
 ---
 
@@ -241,5 +251,7 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 - **"No open route found" is not a proof.** The closure search tries at most 8 detours in 8 s.
 - **Road matching is approximate:** an LTA link counts if it is within 25 m and points the same way (within 40°). Two parallel roads going the same way can be mixed up. Matching LTA links to OpenStreetMap roads once (needed for option A or B in section 7) would fix this.
 - **Reports are kept in memory**, so restarting the server clears them.
-- **Built for one person on their own computer.** The server only listens on 127.0.0.1, and changes (key, reports) are refused from other websites. Anyone who can reach the server can still add or lift closures for everyone: putting it online would need accounts and rate limits first (section 8, "Real users").
+- **On your own computer**, the server only listens on 127.0.0.1, changes (key, reports) are refused from other websites, and reports are shared by everyone using it.
+- **Hosted online**, reports are private to each browser (no crowdsourcing yet: shared reports would need accounts so strangers can't close roads for everyone). Request limits count visitors by the first address in `X-Forwarded-For`, which Render does not document and a visitor could fake; the overall limit for all visitors together still protects the free outside services.
+- **The free Render plan** sleeps after 15 minutes without visitors; the next visitor waits about a minute, plus the traffic load. It has 0.1 CPU: a full traffic load is ~2 s of CPU time on a PC (measured), so ~20–30 s there, and the app is sluggish for several seconds during each 5-minute refresh. Memory: ~250–310 MB of 512 MB. Reports and remembered routes are lost whenever it restarts.
 - **Traffic refreshes pause while the tab is hidden**, so a forgotten tab doesn't keep the server downloading from DataMall. Coming back to the tab refreshes at once.

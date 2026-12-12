@@ -23,3 +23,21 @@ export class UpstreamError extends Error {
     this.status = 502;
   }
 }
+
+/** Not allowed here (e.g. changing the key on the hosted app). HTTP 403. */
+export class ForbiddenError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ForbiddenError';
+    this.status = 403;
+  }
+}
+
+/** Too many requests from one visitor (or from everyone) in a short time. HTTP 429. */
+export class TooManyRequestsError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'TooManyRequestsError';
+    this.status = 429;
+  }
+}
