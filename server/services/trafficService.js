@@ -77,6 +77,8 @@ export function createTrafficService({ getSource }) {
       return {
         mode: source.mode,
         updatedAt: times.length ? new Date(Math.min(...times)).toISOString() : null, // age of the oldest live feed
+        // Changes whenever any feed is re-downloaded: "is this the same traffic picture as before?"
+        version: Math.max(0, ...Object.values(feeds).map(f => f.loadedAt())),
         speed, incidents, floods, faultyLights, signals, errors,
       };
     },

@@ -11,7 +11,7 @@ import { createReportStore } from '../server/services/reportStore.js';
 import { createDemoSource } from '../server/adapters/demoData.js';
 import { makeRoute, makeLink, fakeEngine } from './helpers.js';
 
-let server, base;
+let server, base, engine;
 const from = { lat: 1.3530, lon: 103.9450 }, to = { lat: 1.3040, lon: 103.8318 };
 
 // Demo data plus two pretend LTA road links near Tampines, so road names and "nearby" can be tested.
@@ -32,7 +32,7 @@ const fakeGeocoder = {
 };
 
 before(async () => {
-  const engine = fakeEngine(points => [makeRoute(points.map(p => [p.lat, p.lon]), 60)]);
+  engine = fakeEngine(points => [makeRoute(points.map(p => [p.lat, p.lon]), 60)]);
   server = createApp({
     traffic: createTrafficService({ getSource: () => source }),
     reports: createReportStore(),
@@ -110,6 +110,26 @@ test('POST /api/reroute answers with a decision', async () => {
   const d = await res.json();
   assert.equal(typeof d.shouldSwitch, 'boolean');
   assert.ok(d.current.summary.totalS > 0);
+});
+
+test('POST /api/reroute asks the routing engine again only when traffic or reports have changed', async () => {
+  const current = makeRoute([[from.lat, from.lon], [to.lat, to.lon]], 60);
+  const first = await (await post('/api/reroute', { position: from, to, current })).json();
+  assert.equal(first.explored, true);
+  assert.equal(typeof first.trafficVersion, 'string');
+
+  const callsBefore = engine.calls.length;
+  const same = await (await post('/api/reroute', { position: from, to, current, trafficVersion: first.trafficVersion })).json();
+  assert.equal(same.explored, false, 'nothing changed: no new routes looked for');
+  assert.equal(engine.calls.length, callsBefore, 'the routing engine was not asked');
+  assert.ok(same.current.summary.totalS > 0, 'but the road ahead is still re-timed');
+
+  await post('/api/reports', { kind: 'jam', lat: 1.29, lon: 103.70 }, { origin: base }); // a new report changes the picture
+  const changed = await (await post('/api/reroute', { position: from, to, current, trafficVersion: first.trafficVersion })).json();
+  assert.equal(changed.explored, true);
+  assert.notEqual(changed.trafficVersion, first.trafficVersion);
+  const plan = await (await post('/api/routes', { from, to })).json();
+  assert.equal(plan.trafficVersion, changed.trafficVersion, '/api/routes says which traffic picture it planned with');
 });
 
 test('GET /api/search finds places, and rejects too-short text', async () => {

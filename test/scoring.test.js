@@ -65,3 +65,43 @@ test('floods and driver reports become hazards with their own size and delay', (
   assert.equal(h[0].delayS, 1800);
   assert.equal(h[1].label, 'Reported jam');
 });
+
+// --- Added after the engineering review ---------------------------------------------
+
+test('no double counting: an accident whose queue LTA already measures adds only what is not measured', () => {
+  // The whole 1.1 km road crawls at band 2 (~15 km/h): live speed already adds ~3.4 min.
+  const index = buildSpeedIndex([makeLink({ from: WEST, to: EAST, band: 2, category: 2 })]);
+  const accident = collectHazards({ incidents: [{ type: 'Accident', lat: 1.30015, lon: 103.809, message: '' }] }); // near the east end
+  const s = scoreRoute(eastbound, { speedIndex: index, hazards: accident });
+  const measured = s.summary.withTrafficS - s.summary.freeFlowS;
+  assert.ok(measured > 150, `live speed adds ${measured.toFixed(0)} s`);
+  assert.ok(Math.abs(s.hits[0].measuredS + s.hits[0].delayS - 420) < 1e-6, 'measured + still to add = the 7 min estimate');
+  assert.ok(s.hits[0].delayS < 420 - 150, `adds only ${s.hits[0].delayS.toFixed(0)} s on top`);
+  // Not the sum of both: the queue before the accident is counted once.
+  assert.ok(s.summary.totalS < s.summary.freeFlowS + measured + 420 - 150, 'not counted twice');
+  assert.ok(s.summary.totalS >= s.summary.freeFlowS + 420, 'still at least the 7 min estimate');
+});
+
+test('"avoid" hazards (floods, road blocks) always count in full, even on a slow road', () => {
+  const index = buildSpeedIndex([makeLink({ from: WEST, to: EAST, band: 2, category: 2 })]);
+  const hazards = collectHazards({
+    incidents: [{ type: 'Road Block', lat: 1.30015, lon: 103.809, message: '' }],
+    floods: [{ lat: 1.3002, lon: 103.808, radiusKm: 0.05, headline: 'Flash Flood Alert', description: '' }],
+  });
+  const s = scoreRoute(eastbound, { speedIndex: index, hazards });
+  assert.equal(s.summary.hazardDelayS, 1800 + 1800);
+  assert.ok(s.hits.every(h => h.measuredS === 0));
+});
+
+test('live coverage: the share of the route that has a live LTA speed reading', () => {
+  const half = buildSpeedIndex([makeLink({ from: WEST, to: [1.30, 103.805], band: 4, category: 2 })]);
+  assert.ok(Math.abs(scoreRoute(eastbound, { speedIndex: half, hazards: noHazards }).summary.liveCoverage - 0.5) < 0.05);
+  assert.equal(scoreRoute(eastbound, { speedIndex: null, hazards: noHazards }).summary.liveCoverage, 0);
+});
+
+test('hazards are listed in driving order (the search steers around the FIRST closure first)', () => {
+  const two = collectHazards({ reports: [{ id: 1, kind: 'closure', lat: 1.30, lon: 103.808 }, { id: 2, kind: 'closure', lat: 1.30, lon: 103.802 }] });
+  const s = scoreRoute(eastbound, { speedIndex: null, hazards: two });
+  assert.deepEqual(s.hits.map(h => h.reportId), [2, 1]);
+  assert.equal(s.barriers[0].reportId, 2);
+});

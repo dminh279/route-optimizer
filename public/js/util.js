@@ -36,12 +36,8 @@ export function bandColor(band) {
 /** Bytes → "41 KB" / "1.2 MB". */
 export const formatBytes = n => (n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1000))} KB`);
 
-/** Straight-line distance in metres between two { lat, lon } points (good enough within Singapore). */
-export function distanceM(a, b) {
-  const dy = (b.lat - a.lat) * 111320;
-  const dx = (b.lon - a.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180);
-  return Math.hypot(dx, dy);
-}
+/** Straight-line distance in metres between two { lat, lon } points (the same maths the server uses). */
+export { distanceM } from '../../shared/geo.js';
 
 /** "10–19 km/h" for band 2, "70+ km/h" for band 8. */
 export const bandRange = band => (band >= 8 ? '70+ km/h' : `${band * 10 - 10}–${band * 10 - 1} km/h`);

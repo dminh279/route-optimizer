@@ -15,12 +15,20 @@
      sends the car's position and the road still ahead to the server
      (/api/reroute), and the server decides whether another route is faster.
      If yes: with "Auto-reroute" ticked it switches at once; otherwise it asks.
+     It also sends the "traffic version" it last looked with: if nothing has
+     changed since, the server only re-times the road ahead and does not ask
+     the routing engine again (no wasted requests while traffic stays the same).
+   - The car keeps driving while the server thinks (at 120× playback, 2 s of
+     waiting is 4 simulated minutes). A new route therefore takes over from
+     where the car REALLY is when the answer arrives. If the car has already
+     passed the turn the new route takes, that answer is too late: it is
+     dropped and the server is asked again from the car's real position.
 
    In the future, a phone app connected to the car's OBU would do the same
    thing with the real GPS position and the OBU's real speed instead.
    ============================================================================ */
 
-import { createMotion } from './motion.js';
+import { createMotion, continueOn } from './motion.js';
 
 const TICK_MS = 200;               // how often the dot moves
 // When to ask the server again: after 3 minutes of SIMULATED driving, but at least
@@ -34,17 +42,24 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
   let speedup = 30;     // simulated seconds per real second (playback)
   let topSpeedKmh = 70; // the driver's top speed (the slider)
 
+  /** Metres driven since the drive started (over every route it has used). */
+  const odometer = () => d.drivenBefore + d.motion.travelled;
+
   /**
-   * Swap in a new route that starts where the car was when we asked (clock `askedAt`,
-   * speed `speedAtAsk`), then catch up to now, so the car keeps rolling instead of restarting.
+   * Swap in a new route (which starts where the car was when it asked, `odoAtAsk` on the
+   * odometer). The car carries on from where it really is now. Returns false (and changes
+   * nothing) if the car is not on the new route any more.
    */
-  function adopt(route, askedAt, speedAtAsk) {
-    const now = d.motion.clock;
-    const before = d.motion.stats;
-    d.motion = createMotion(route, askedAt, { topSpeedKmh, speed: speedAtAsk });
-    d.motion.advance(now - askedAt);
+  function adopt(route, odoAtAsk) {
+    const old = d.motion;
+    const next = continueOn(route, old, { drivenSinceAskM: odometer() - odoAtAsk, topSpeedKmh });
+    if (!next) return false;
+    const before = old.stats; // stops so far on the old route (not replayed, so not counted twice)
     d.carried = { stopsMade: d.carried.stopsMade + before.stopsMade, waitedS: d.carried.waitedS + before.waitedS };
-    onRouteChanged(route, d.motion.segment);
+    d.drivenBefore += old.travelled;
+    d.motion = next;
+    onRouteChanged(route, next.segment);
+    return true;
   }
 
   function tick() {
@@ -78,36 +93,45 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
     d.lastCheckReal = Date.now();
     d.lastCheckSim = d.elapsed;
     const drive = d;
-    const askedAt = drive.motion.clock; // the car's clock when we asked
-    const speedAtAsk = drive.motion.speed;
+    const odoAtAsk = odometer(); // where the car was when we asked
     try {
       const pos = drive.motion.position();
-      const decision = await api.reroute(pos, drive.destination, drive.motion.routeAhead());
+      const decision = await api.reroute(pos, drive.destination, drive.motion.routeAhead(), drive.trafficVersion);
       if (d !== drive) return; // the drive was stopped while we waited
+      drive.trafficVersion = decision.trafficVersion;
 
       if (decision.noWayThrough) {
-        // Every way ahead is closed: keep the route; the car will stop in front of the closure.
-        if (!drive.noWayThrough) onMessage('⛔ No way through: every route ahead runs into a closed road. The car will stop before the closure. Lift a ⛔ on the map to reopen a road.');
+        // Every way ahead we found is closed: keep the route; the car will stop in front of the closure.
+        if (!drive.noWayThrough) {
+          onMessage(`⛔ No open route found: every route we tried runs into a closed road${decision.searchIncomplete ? ' (some of the search could not be done, it will be tried again)' : ''}. `
+            + 'The car will stop before the closure. Lift a ⛔ on the map to reopen a road.');
+        }
         drive.noWayThrough = true;
-        adopt(decision.current, askedAt, speedAtAsk);
+        adopt(decision.current, odoAtAsk);
       } else if (decision.shouldSwitch) {
         drive.noWayThrough = false;
         const closedAhead = decision.current.summary.blocked;
         const doSwitch = () => {
           if (d !== drive) return;
+          if (!adopt(decision.best, odoAtAsk)) {
+            // The car has already driven past where that route turns off: look again from here.
+            onMessage('↪ That route turned off behind the car. Looking again from here…');
+            drive.trafficVersion = null; // force a fresh look, even if traffic has not changed
+            recheck();
+            return;
+          }
           drive.switches++;
-          adopt(decision.best, askedAt, speedAtAsk);
         };
         const message = closedAhead
           ? `the road ahead is closed, taking another way (${decision.reason})`
           : `saves ${Math.round(decision.savingS / 60)} min, ${decision.reason}`;
         // A closed road can't be "kept", so that switch always happens at once.
-        if (autoSwitch() || closedAhead) { doSwitch(); onMessage(`↪ Rerouted: ${message}.`); }
+        if (autoSwitch() || closedAhead) { onMessage(`↪ Rerouted: ${message}.`); doSwitch(); }
         else offerSwitch(`Faster route found: ${message}.`, doSwitch);
       } else {
         drive.noWayThrough = false;
         // Same route, but with fresh live timings for the road ahead.
-        adopt(decision.current, askedAt, speedAtAsk);
+        adopt(decision.current, odoAtAsk);
       }
     } catch (e) {
       onMessage(`Could not recheck traffic: ${e.message}`);
@@ -125,11 +149,12 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
   }
 
   return {
-    start(route, destination) {
+    /** trafficVersion: the traffic picture `route` was planned with (from /api/routes), or null. */
+    start(route, destination, trafficVersion = null) {
       stop();
       d = {
         motion: createMotion(route, Date.now() / 1000, { topSpeedKmh }), // clock starts at the real time; car starts standing still
-        destination, elapsed: 0, switches: 0, busy: false, carried: { stopsMade: 0, waitedS: 0 },
+        destination, trafficVersion, elapsed: 0, switches: 0, busy: false, carried: { stopsMade: 0, waitedS: 0 }, drivenBefore: 0,
         lastCheckReal: Date.now(), lastCheckSim: 0, lastTick: performance.now(), timer: null,
       };
       d.timer = setInterval(tick, TICK_MS);

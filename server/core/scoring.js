@@ -13,8 +13,12 @@
         we add each light's average wait, but only where we have no live LTA
         speed (where we do, the measured speed already includes waiting);
      3. add extra minutes for every hazard (accident, flood, faulty light,
-        report…) the route passes close to.
+        report…) the route runs into. For slow-traffic hazards (an accident's
+        queue, a jam) we add only what LTA's live speed does NOT already show
+        on the road just before it, so the same queue is not counted twice.
    The result ("score") is what we use to rank routes. Lowest total time wins.
+   It is an ESTIMATE: hazard delays are assumptions (settings.js), not
+   measurements, and liveCoverage says how much of the route has live speeds.
 
    For the SIMULATED DRIVE we also give a driving time per piece that leaves
    out waiting at lights: the browser adds real stops itself, depending on
@@ -31,14 +35,17 @@
      signals:  [{ segIndex, alongM, lat, lon, heads, axis, plan, expectedWaitS, liveSpeed }, ...]
                traffic lights on the route, in driving order. alongM = metres into piece
                segIndex where the car stops; axis/plan → see shared/signalTiming.js
-     hits:     [hazard, ...]    hazards the route passes (each with segIndex = where)
+     hits:     [hazard, ...]    hazards the route runs into, in driving order. Each has
+               segIndex + alongM = where the route enters the hazard's circle,
+               delayS = the delay counted, measuredS = the part live speed already showed
      barriers: [{ segIndex, alongM, label, reportId }, ...]   closures on the route: the car must stop there
-     summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, blocked, totalS }
+     summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, blocked, totalS, liveCoverage }
                blocked = true when the route runs into a closure (it cannot be driven to the end)
+               liveCoverage = share of the route's length (0…1) with a live LTA speed reading
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
-import { toMetres, distanceToSegmentM, bearingDeg } from './geo.js';
+import { toMetres, closestFraction, distanceToSegmentM, entryFraction, bearingDeg } from './geo.js';
 import { signalPlan } from './signalPlan.js';
 import { approachAxis, expectedWaitS } from '../../shared/signalTiming.js';
 
@@ -57,7 +64,7 @@ export function scoreRoute(route, traffic) {
   const { speedIndex, hazards = [], junctions } = traffic;
   const points = coords.map(([lon, lat]) => toMetres(lat, lon));
   const liveTimes = [], segBands = [], segCategories = [];
-  let lengthM = 0, freeFlowS = 0, withTrafficS = 0;
+  let lengthM = 0, freeFlowS = 0, withTrafficS = 0, liveM = 0;
 
   // PART 1: re-time every piece of the route with LTA's live speed.
   for (let i = 0; i < dist.length; i++) {
@@ -70,6 +77,7 @@ export function scoreRoute(route, traffic) {
       if (link) {
         band = link.band;
         category = link.category;
+        liveM += metres;
         const kmh = liveSpeedKmh(link);
         // Traffic can only make a piece slower, never faster than the engine's normal estimate.
         if (kmh) liveS = Math.max(normalS, metres / (kmh / 3.6));
@@ -91,25 +99,17 @@ export function scoreRoute(route, traffic) {
   // LTA's live speed, just before each light (the car will make its own real stops there).
   const segTimes = removeAverageLightDelay({ liveTimes, dur, dist, signals });
 
-  // PART 3: hazards the route passes close to, and where (segIndex).
-  // A hazard that already surrounds the START of the route is ignored: you are already
-  // there and can drive away from it (otherwise a car stopped at a closure could never leave).
+  // PART 3: hazards the route runs into, in driving order, and where (segIndex + alongM).
   const hits = [];
   for (const h of hazards) {
-    const p = toMetres(h.lat, h.lon);
-    if (points.length && Math.hypot(p[0] - points[0][0], p[1] - points[0][1]) <= h.radiusM) continue;
-    for (let i = 0; i < points.length - 1; i++) {
-      if (distanceToSegmentM(p, points[i], points[i + 1]) <= h.radiusM) {
-        hits.push({ ...h, segIndex: i });
-        break; // count each hazard once per route
-      }
-    }
+    const at = whereRouteMeets(h, points, dist);
+    if (at) hits.push({ ...h, ...at, measuredS: 0 }); // each hazard counts once per route
   }
+  hits.sort((a, b) => a.segIndex - b.segIndex || a.alongM - b.alongM);
+  countOnlyUnmeasuredDelay(hits, liveTimes, dur, dist);
   const hazardDelayS = hits.reduce((sum, h) => sum + h.delayS, 0);
-  // Closures on the route: the car must stop at the first one (at the start of the
-  // first piece that comes within the closure's radius).
-  const barriers = hits.filter(h => h.blocking).map(h => ({ segIndex: h.segIndex, alongM: 0, label: h.label, reportId: h.reportId }))
-    .sort((a, b) => a.segIndex - b.segIndex);
+  // Closures on the route: the car must stop where the route enters the closure's circle.
+  const barriers = hits.filter(h => h.blocking).map(h => ({ segIndex: h.segIndex, alongM: h.alongM, label: h.label, reportId: h.reportId }));
 
   return {
     ...route,
@@ -124,8 +124,60 @@ export function scoreRoute(route, traffic) {
       hazardDelayS,
       blocked: barriers.length > 0,
       totalS: withTrafficS + signalWaitS + hazardDelayS,
+      liveCoverage: lengthM > 0 ? liveM / lengthM : 0,
     },
   };
+}
+
+/**
+ * Where the route runs into hazard h: { segIndex, alongM } (alongM = metres into that piece), or null.
+ *  - Route starts OUTSIDE the hazard's circle: the point where it first enters the circle.
+ *    (A closure's barrier goes exactly there, not at the start of a possibly long piece.)
+ *  - Route starts INSIDE the circle (a car stopped next to a closure, or already in a jam):
+ *    it counts only if the route heads further in, i.e. comes clearly closer to the centre
+ *    (SETTINGS.insideHeadingInM) than the start is. Then it is "right here" (the start).
+ *    Driving away from it is fine; but leaving the circle and coming back later counts.
+ */
+function whereRouteMeets(h, points, dist) {
+  if (points.length < 2) return null;
+  const c = toMetres(h.lat, h.lon), r = h.radiusM;
+  const startD = Math.hypot(c[0] - points[0][0], c[1] - points[0][1]);
+  const headingIn = startD - Math.min(SETTINGS.insideHeadingInM, startD / 2);
+  let inside = startD <= r; // still inside the circle the route started in
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i], b = points[i + 1];
+    if (inside) {
+      if (distanceToSegmentM(c, a, b) < headingIn) return { segIndex: 0, alongM: 0 };
+      if (Math.hypot(c[0] - b[0], c[1] - b[1]) > r + SETTINGS.insideHeadingInM) inside = false; // clearly left it
+    } else if (distanceToSegmentM(c, a, b) <= r) {
+      return { segIndex: i, alongM: entryFraction(c, r, a, b) * dist[i] };
+    }
+  }
+  return null;
+}
+
+/**
+ * NO DOUBLE COUNTING. A slow-traffic hazard (h.slowdown: an accident, a jam…) causes a queue,
+ * and LTA's live speed may already show that queue on the road just before it. Live speed has
+ * then already added that time to the route. So the hazard only adds what is left of its
+ * assumed delay after taking off the extra time live speed already added on the last
+ * SETTINGS.slowdownMeasuredWithinM metres before it (each second is used only once).
+ * Changes each hit's delayS and sets measuredS (the part already in the live time).
+ */
+function countOnlyUnmeasuredDelay(hits, liveTimes, dur, dist) {
+  const spare = liveTimes.map((t, i) => Math.max(0, t - dur[i])); // extra seconds live speed added per piece
+  for (const h of hits) {
+    if (!h.slowdown) continue;
+    let left = h.delayS, back = 0;
+    for (let i = h.segIndex; i >= 0 && left > 0 && back <= SETTINGS.slowdownMeasuredWithinM; i--) {
+      const take = Math.min(spare[i], left);
+      spare[i] -= take;
+      left -= take;
+      back += dist[i];
+    }
+    h.measuredS = h.delayS - left;
+    h.delayS = left;
+  }
 }
 
 /**
@@ -157,9 +209,7 @@ function findSignals({ coords, dist, points, segBands, segCategories, junctions 
     if (seen.has(j)) continue; // the same junction can be filed in several map squares
     seen.add(j);
     const a = points[i], b = points[i + 1];
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    const t = len ? ((e.a[0] - a[0]) * (b[0] - a[0]) + (e.a[1] - a[1]) * (b[1] - a[1])) / (len * len) : 0;
-    const alongM = Math.max(0, Math.min(1, Math.max(0, t)) * dist[i] - stopLineBackM);
+    const alongM = Math.max(0, closestFraction(e.a, a, b) * dist[i] - stopLineBackM);
 
     const plan = j.plan || signalPlan(j);
     signals.push({

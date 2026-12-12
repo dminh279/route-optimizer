@@ -2,7 +2,7 @@
 // slowing for bends, keeping to top speed and traffic, and easing to a new top speed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createMotion, bendSpeed, PHYSICS } from '../public/js/motion.js';
+import { createMotion, bendSpeed, PHYSICS, continueOn, locateOnRoute } from '../public/js/motion.js';
 import { makeRoute } from './helpers.js';
 
 /** A route the motion model can drive: the route shape plus driving times (= normal times here). */
@@ -85,4 +85,36 @@ test('acceleration and braking stay within what a real car does', () => {
     assert.ok((v - prev) / PHYSICS.stepS <= PHYSICS.accelMax + 1e-9, 'no faster than the car can accelerate');
     prev = v;
   }
+});
+
+// --- Switching route mid-drive (added after the engineering review) -----------------
+
+test('switching route: the car carries on from where it REALLY is, at its real speed (nothing replayed)', () => {
+  const east = drivable([[1.30, 103.80], [1.30, 103.83]], 60);
+  const car = createMotion(east, 1000, { topSpeedKmh: 60 });
+  car.advance(20); // asks the server here...
+  const asked = car.position();
+  car.advance(30); // ...and keeps driving while waiting for the answer
+  // The new route starts where the car asked and follows the same road for a while, then turns north.
+  const newRoute = drivable([[asked.lat, asked.lon], [1.30, 103.825], [1.31, 103.825]], 60);
+  const next = continueOn(newRoute, car, { drivenSinceAskM: 500, topSpeedKmh: 60 });
+  assert.ok(next, 'the car is still on the new route');
+  const p = next.position(), q = car.position();
+  assert.ok(Math.hypot(p.lat - q.lat, p.lon - q.lon) * 111000 < 1, 'same spot: no jump');
+  assert.ok(Math.abs(p.speedKmh - q.speedKmh) < 0.01, 'same speed');
+  assert.equal(next.clock, car.clock, 'same clock');
+  assert.ok(next.travelled === 0, 'nothing is replayed');
+});
+
+test('switching route: an answer that arrives after the car passed the turn is refused', () => {
+  const east = drivable([[1.30, 103.80], [1.30, 103.83]], 60);
+  const car = createMotion(east, 1000, { topSpeedKmh: 60 });
+  car.advance(10);
+  const asked = car.position();
+  car.advance(120); // a slow answer: the car is now ~1.5 km further east
+  // The new route turned north 100 m after where the car asked.
+  const turnLon = asked.lon + 0.0009;
+  const newRoute = drivable([[asked.lat, asked.lon], [1.30, turnLon], [1.31, turnLon]], 60);
+  assert.equal(continueOn(newRoute, car, { drivenSinceAskM: 1500 }), null);
+  assert.ok(locateOnRoute(newRoute, car.position(), 1600).offM > 100);
 });

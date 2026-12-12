@@ -27,11 +27,17 @@
 
    It keeps its own clock (seconds, like Date.now() / 1000) that runs at the
    playback speed, so every light's countdown matches what the car sees.
+
+   Switching route mid-drive (continueOn, at the bottom): the car carries on
+   from where it REALLY is, at the speed it is really doing, on the new route.
+   If it is no longer on the new route (the answer came after it had already
+   driven past the turn), the switch is refused, and drive.js asks again.
    This file never touches the page or the map, so it is tested on its own
    (test/signals.test.js, test/closures.test.js, test/physics.test.js).
    ============================================================================ */
 
 import { signalState } from '../../shared/signalTiming.js';
+import { toMetres, closestFraction } from '../../shared/geo.js';
 
 // The car's abilities. Typical values for a normal car driven comfortably.
 export const PHYSICS = {
@@ -44,6 +50,7 @@ export const PHYSICS = {
   turnSpreadM: 40,      // a corner's turn happens within at most this many metres (a 90° junction turn ≈ 30 km/h)
   stopGapM: 1,          // stop this far before a stop line / closure
   behindM: 3,           // a light/closure more than this far behind the car is ignored (e.g. after a reroute)
+  onRouteWithinM: 25,   // when switching route, the car must be within this distance of the new route
   stepS: 0.1,           // physics step, in seconds of simulated time
 };
 
@@ -56,9 +63,10 @@ export function bendSpeed(angle, lengthM) {
 
 /**
  * Starts a car on `route` (as sent by /api/routes or /api/reroute) with its clock at `clock`
- * seconds. options: { topSpeedKmh, speed (m/s, the car's current speed, e.g. after a reroute) }.
+ * seconds. options: { topSpeedKmh, speed (m/s, the car's current speed, e.g. after a reroute),
+ * startAtM (metres along the route where the car is; default the start) }.
  */
-export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0 } = {}) {
+export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0, startAtM = 0 } = {}) {
   const { segTimes, dist, coords } = route;
   const n = dist.length;
 
@@ -71,10 +79,10 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0 } = {})
   const trafficSpeed = dist.map((d, i) => (segTimes[i] > 0 ? d / segTimes[i] : Infinity));
 
   // --- How sharply the road turns at each corner point (radians), and over how long.
+  const xy = coords.map(([lon, lat]) => toMetres(lat, lon));
   const heading = [];
   for (let i = 0; i < n; i++) {
-    const [lon1, lat1] = coords[i], [lon2, lat2] = coords[i + 1];
-    const dx = (lon2 - lon1) * Math.cos((lat1 * Math.PI) / 180), dy = lat2 - lat1;
+    const dx = xy[i + 1][0] - xy[i][0], dy = xy[i + 1][1] - xy[i][1];
     heading.push(dist[i] > 0.5 ? Math.atan2(dx, dy) : heading[i - 1] ?? 0);
   }
   const turn = new Array(n + 1).fill(0); // turn[i] = turn at the point between piece i-1 and piece i
@@ -89,12 +97,19 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0 } = {})
   const b = (route.barriers || [])[0];
   const barrier = b ? { ...b, at: cum[b.segIndex] + Math.min(b.alongM, dist[b.segIndex] || 0) } : null;
 
+  const startS = Math.min(Math.max(0, startAtM), total);
+  let startSeg = 0;
+  while (startSeg < n - 1 && startS >= cum[startSeg + 1]) startSeg++;
+  // The next light: the first stop line ahead of the car. A car standing still keeps a line
+  // it is standing at (up to 1.5 m past it, from rounding), so it keeps waiting for green.
+  const lineSlack = speed > 0.1 ? 0.01 : 1.5;
+  const firstAhead = stops.findIndex(st => st.at - PHYSICS.stopGapM >= startS - lineSlack);
   const m = {
     clock,
-    s: 0,              // metres driven along this route
+    s: startS,         // metres along this route
     v: Math.max(0, speed), // speed, m/s
-    seg: 0,            // which piece the car is on
-    next: 0,           // index (in stops) of the next light not yet passed
+    seg: startSeg,     // which piece the car is on
+    next: firstAhead < 0 ? stops.length : firstAhead, // index (in stops) of the next light not yet passed
     committed: false,  // too close to stop at the next (green/amber) light: drive through
     stoppedAtLight: false,
     atBarrier: false,
@@ -277,6 +292,38 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0 } = {})
     get clock() { return m.clock; },
     get segment() { return m.seg; },
     get speed() { return m.v; },
+    get travelled() { return m.s - startS; }, // metres driven on this route so far
     get stats() { return { stopsMade: m.stopsMade, waitedS: m.waitedS }; },
   };
+}
+
+/**
+ * Where `point` ({ lat, lon }) is on `route`, looking only at the first `withinM` metres:
+ * { alongM, offM } = metres along the route, and how far the point is from it. null if the route is empty.
+ */
+export function locateOnRoute(route, point, withinM = Infinity) {
+  const { coords, dist } = route;
+  const p = toMetres(point.lat, point.lon);
+  let best = null, cum = 0;
+  for (let i = 0; i < dist.length && cum <= withinM; i++) {
+    const a = toMetres(coords[i][1], coords[i][0]), b = toMetres(coords[i + 1][1], coords[i + 1][0]);
+    const t = closestFraction(p, a, b);
+    const offM = Math.hypot(p[0] - (a[0] + t * (b[0] - a[0])), p[1] - (a[1] + t * (b[1] - a[1])));
+    if (!best || offM < best.offM) best = { alongM: cum + t * dist[i], offM };
+    cum += dist[i];
+  }
+  return best;
+}
+
+/**
+ * Switching route mid-drive. `car` is the current motion; `route` is the new route, which
+ * starts where the car was when it asked (it has driven about `drivenSinceAskM` metres since).
+ * Returns a motion that carries on from where the car REALLY is now, at its current speed
+ * and clock (nothing is replayed), or null if the car is not on the new route any more
+ * (it already drove past the place where the new route turns off).
+ */
+export function continueOn(route, car, { drivenSinceAskM = 0, topSpeedKmh = 70 } = {}) {
+  const here = locateOnRoute(route, car.position(), drivenSinceAskM + 100);
+  if (!here || here.offM > PHYSICS.onRouteWithinM) return null;
+  return createMotion(route, car.clock, { topSpeedKmh, speed: car.speed, startAtM: here.alongM });
 }

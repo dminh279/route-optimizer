@@ -52,8 +52,12 @@ export const api = {
   /** Best routes from A to B right now. from/to = { lat, lon } */
   routes: (from, to) => call('POST', '/api/routes', { from: pick(from), to: pick(to) }),
 
-  /** While driving: should we switch? current = the part of the route still ahead { coords, dist, dur } */
-  reroute: (position, to, current) => call('POST', '/api/reroute', { position: pick(position), to: pick(to), current }),
+  /**
+   * While driving: should we switch? current = the part of the route still ahead { coords, dist, dur }.
+   * trafficVersion = from the last answer: if traffic has not changed since, the server does not look for new routes.
+   */
+  reroute: (position, to, current, trafficVersion) =>
+    call('POST', '/api/reroute', { position: pick(position), to: pick(to), current, ...(trafficVersion ? { trafficVersion } : {}) }),
 
   reports: () => call('GET', '/api/reports'),
   addReport: (kind, lat, lon) => call('POST', '/api/reports', { kind, lat, lon }),
