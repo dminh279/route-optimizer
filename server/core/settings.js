@@ -63,7 +63,10 @@ export const SETTINGS = {
 
   // Driver reports (the "Jam" / "Flood" buttons). Shared by everyone using this server.
   reports: {
-    jam: { label: 'Reported jam', delayS: 600, radiusM: 80, slowdown: true },
+    // A jam is a SLOW STRETCH, not a fixed penalty: the last queueM metres of road before the
+    // reported spot crawl at speedKmh. Routes are timed with that crawl, and the simulated car
+    // really crawls through it (scoring.js → crawlThroughJams).
+    jam: { label: 'Reported jam', radiusM: 80, crawl: { queueM: 500, speedKmh: 8 } },
     flood: { label: 'Reported flood', delayS: 1800, radiusM: 120 },
     // A closed road (or a breakdown blocking it): a BARRIER. A route through it is
     // "blocked", not just slow, and the simulated car stops in front of it.

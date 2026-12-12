@@ -12,7 +12,7 @@
    the app needs no changes.
 
    HAZARD SHAPE
-   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail, blocking, slowdown }
+   { source: 'incident' | 'flood' | 'faultyLight' | 'report', type, label, lat, lon, radiusM, delayS, detail, blocking, slowdown, crawl }
    blocking = true means the road is CLOSED (a barrier), not just slow: a route
    through it is "blocked". Today only driver-reported closures block. LTA's own
    "Road Block" incidents stay a big delay, because they are often only some lanes.
@@ -20,6 +20,8 @@
    jam…). LTA's live speeds may already show that queue, so scoring.js counts
    only the part of the delay they do not already show. Floods, road blocks and
    closures are "avoid" penalties: always counted in full.
+   crawl = { queueM, speedKmh } means the hazard is a slow stretch of road (a
+   reported jam): its delay is worked out from crawling through it (scoring.js).
    ============================================================================ */
 
 import { SETTINGS } from './settings.js';
@@ -63,7 +65,8 @@ export function collectHazards({ incidents = [], floods = [], faultyLights = [],
     if (!kind) continue;
     hazards.push({
       source: 'report', type: r.kind, label: kind.label, lat: r.lat, lon: r.lon,
-      radiusM: kind.radiusM, delayS: kind.delayS, detail: '', blocking: Boolean(kind.blocking), slowdown: Boolean(kind.slowdown), reportId: r.id,
+      radiusM: kind.radiusM, delayS: kind.delayS || 0, detail: '', blocking: Boolean(kind.blocking), slowdown: Boolean(kind.slowdown),
+      crawl: kind.crawl || null, reportId: r.id,
     });
   }
 

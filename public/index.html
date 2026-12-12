@@ -103,8 +103,11 @@
       <div id="driveInfo" class="hint"></div>
       <!-- Live speedometer while driving: speed and the reason for it (filled in by panel.js) -->
       <div id="speedo" hidden></div>
-      <!-- Only while driving: simulate the road breaking down in front of you -->
-      <button id="closeAhead" class="ghost" type="button" hidden title="Puts a road closure on your route about 1.5 km ahead of the car">⛔ Close the road ahead</button>
+      <!-- Only while driving: simulate the road ahead suddenly jamming, or breaking down -->
+      <div class="row">
+        <button id="jamAhead" class="ghost" type="button" hidden title="Puts a jam on your route ahead of the car: the 500 m before it crawl at 8 km/h">🚗 Jam ahead</button>
+        <button id="closeAhead" class="ghost" type="button" hidden title="Puts a road closure on your route about 1.5 km ahead of the car">⛔ Close the road ahead</button>
+      </div>
     </section>
 
     <!-- Driver reports -->

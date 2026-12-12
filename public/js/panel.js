@@ -150,6 +150,7 @@ export function showRoutes(routes, selectedIndex, onSelect, { noWayThrough = fal
 export function setDriving(on) {
   $('driveBtn').textContent = on ? '■ Stop drive' : '▶ Simulate drive';
   $('closeAhead').hidden = !on;
+  $('jamAhead').hidden = !on;
   if (on) showRoutesMessage('Driving the selected route. Traffic is rechecked as you go.');
 }
 
@@ -159,6 +160,8 @@ const REASON_TEXT = {
   'speeding up': 'Speeding up',
   'top speed': 'At your top speed',
   'traffic': 'Keeping to the traffic speed',
+  'crawling in a jam': 'Crawling: reported jam',
+  'slowing for a jam ahead': 'Slowing down: jam ahead',
   'slowing for a bend': 'Slowing for a bend',
   'braking for a red light': 'Braking for a red light',
   'braking for an amber light': 'Braking for an amber light',

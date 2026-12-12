@@ -311,22 +311,29 @@ $('simSpeed').onchange = e => drive.setSpeedup(e.target.value);
 // Ticking "Follow car" again jumps straight back to the car.
 $('followCar').onchange = e => { if (e.target.checked && state.carPos) mapView.centreOn(state.carPos.lat, state.carPos.lon); };
 
-// "⛔ Close the road ahead": simulates the road breaking down in front of the car.
-// It is an ordinary road-closure report, so the server's rerouting has to find a way around it.
+// "⛔ Close the road ahead" and "🚗 Jam ahead": simulate something suddenly happening in front
+// of the car. Each is an ordinary report (closure / jam), so the server's rerouting has to deal with it.
 // Distance: at least 1.5 km, and far enough that the car needs ~8 REAL seconds to get there
 // (at 30× playback the car covers ~400 m per real second; the reroute needs a moment to arrive).
-$('closeAhead').onclick = async () => {
+const aheadDistanceM = () => {
   const kmh = Math.max(state.carPos?.speedKmh || 0, 50);
-  const metres = Math.min(6000, Math.max(1500, (kmh / 3.6) * Number($('simSpeed').value) * 8));
+  return Math.min(6000, Math.max(1500, (kmh / 3.6) * Number($('simSpeed').value) * 8));
+};
+async function reportAhead(kind, metres, message) {
   const p = drive.pointAhead(metres);
   if (!p) return;
   try {
-    await api.addReport('closure', p.lat, p.lon);
+    await api.addReport(kind, p.lat, p.lon);
     showReports((await api.reports()).reports);
-    panel.showBanner('⛔ Road closed ahead (simulated). Looking for a way around…', { autoHideMs: 4000 });
+    panel.showBanner(message, { autoHideMs: 4000 });
     drive.recheckNow();
-  } catch (e) { panel.showBanner(`Could not close the road: ${e.message}`, { autoHideMs: 5000 }); }
-};
+  } catch (e) { panel.showBanner(`Could not add it: ${e.message}`, { autoHideMs: 5000 }); }
+}
+$('closeAhead').onclick = () => reportAhead('closure', aheadDistanceM(), '⛔ Road closed ahead (simulated). Looking for a way around…');
+// A jam's queue is the 500 m BEFORE the reported spot (settings.reports.jam.crawl.queueM),
+// so the spot goes 500 m further: the queue then starts where a closure would be.
+$('jamAhead').onclick = () => reportAhead('jam', aheadDistanceM() + 500,
+  '🚗 Jam ahead (simulated): the road crawls for 500 m. Checking for a faster way…');
 
 // ---------------------------------------------------------------------------
 // PART 4b: Traffic-light countdowns (SIMULATED timings, see shared/signalTiming.js).

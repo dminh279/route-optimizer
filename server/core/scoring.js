@@ -14,8 +14,11 @@
         speed (where we do, the measured speed already includes waiting);
      3. add extra minutes for every hazard (accident, flood, faulty light,
         report…) the route runs into. For slow-traffic hazards (an accident's
-        queue, a jam) we add only what LTA's live speed does NOT already show
-        on the road just before it, so the same queue is not counted twice.
+        queue) we add only what LTA's live speed does NOT already show on the
+        road just before it, so the same queue is not counted twice.
+     4. a REPORTED JAM is a slow stretch of road: the 500 m before it crawl
+        at 8 km/h (settings.js). Those pieces get slower driving times, so the
+        route's time AND the simulated car both include the crawl.
    The result ("score") is what we use to rank routes. Lowest total time wins.
    It is an ESTIMATE: hazard delays are assumptions (settings.js), not
    measurements, and liveCoverage says how much of the route has live speeds.
@@ -32,6 +35,7 @@
    SCORED ROUTE SHAPE (output) = the route plus:
      segTimes: [seconds, ...]   DRIVING time of each piece, without stops at lights (used by the simulated drive)
      segBands: [band, ...]      LTA speed band of each piece (0 = no LTA data), used to colour the route
+                                (pieces in a reported jam show as band 1, red)
      signals:  [{ segIndex, alongM, lat, lon, heads, axis, plan, expectedWaitS, liveSpeed }, ...]
                traffic lights on the route, in driving order. alongM = metres into piece
                segIndex where the car stops; axis/plan → see shared/signalTiming.js
@@ -39,6 +43,7 @@
                segIndex + alongM = where the route enters the hazard's circle,
                delayS = the delay counted, measuredS = the part live speed already showed
      barriers: [{ segIndex, alongM, label, reportId }, ...]   closures on the route: the car must stop there
+     jams:     [{ fromM, toM, label, reportId }, ...]          reported jams: metres along the route where the car crawls
      summary:  { lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, blocked, totalS, liveCoverage }
                blocked = true when the route runs into a closure (it cannot be driven to the end)
                liveCoverage = share of the route's length (0…1) with a live LTA speed reading
@@ -64,6 +69,8 @@ export function scoreRoute(route, traffic) {
   const { speedIndex, hazards = [], junctions } = traffic;
   const points = coords.map(([lon, lat]) => toMetres(lat, lon));
   const liveTimes = [], segBands = [], segCategories = [];
+  const cum = [0]; // metres from the start of the route to the start of each piece
+  for (let i = 0; i < dist.length; i++) cum.push(cum[i] + dist[i]);
   let lengthM = 0, freeFlowS = 0, withTrafficS = 0, liveM = 0;
 
   // PART 1: re-time every piece of the route with LTA's live speed.
@@ -107,6 +114,8 @@ export function scoreRoute(route, traffic) {
   }
   hits.sort((a, b) => a.segIndex - b.segIndex || a.alongM - b.alongM);
   countOnlyUnmeasuredDelay(hits, liveTimes, dur, dist);
+  // PART 4: reported jams are slow stretches: those pieces crawl (for the plan AND the car).
+  const jams = crawlThroughJams({ hits, segTimes, segBands, dist, points, cum });
   const hazardDelayS = hits.reduce((sum, h) => sum + h.delayS, 0);
   // Closures on the route: the car must stop where the route enters the closure's circle.
   const barriers = hits.filter(h => h.blocking).map(h => ({ segIndex: h.segIndex, alongM: h.alongM, label: h.label, reportId: h.reportId }));
@@ -118,6 +127,7 @@ export function scoreRoute(route, traffic) {
     signals,
     hits,
     barriers,
+    jams,
     summary: {
       lengthM, freeFlowS, withTrafficS,
       signalCount: signals.length, signalWaitS,
@@ -154,6 +164,53 @@ function whereRouteMeets(h, points, dist) {
     }
   }
   return null;
+}
+
+/**
+ * REPORTED JAMS ARE SLOW STRETCHES. A jam report (h.crawl = { queueM, speedKmh }) means the
+ * last queueM metres of road before the reported spot crawl at speedKmh. Each piece of road in
+ * that stretch gets a slower driving time (never faster than it already was, so a road that
+ * LTA already shows as crawling adds nothing extra). The planner and the simulated car both use
+ * those times, so the car really crawls, and the route's time agrees with the drive.
+ * Sets each jam's delayS to the extra time, and returns where the car crawls:
+ * [{ fromM, toM, label, reportId }] in metres along the route.
+ * (A long piece of road is slowed as a whole, in proportion to how much of it is in the jam.)
+ */
+function crawlThroughJams({ hits, segTimes, segBands, dist, points, cum }) {
+  const zones = [];
+  for (const h of hits) {
+    if (!h.crawl) continue;
+    // The jam's spot on this route: where the route passes closest to the reported point.
+    const toM = closestAlongM(toMetres(h.lat, h.lon), points, dist, cum, h.segIndex, 2 * h.radiusM + 50);
+    const fromM = Math.max(0, toM - h.crawl.queueM);
+    const crawlMs = h.crawl.speedKmh / 3.6;
+    let extra = 0;
+    for (let i = 0; i < dist.length && cum[i] < toM; i++) {
+      const inJam = Math.min(cum[i + 1], toM) - Math.max(cum[i], fromM); // metres of this piece in the jam
+      if (inJam <= 0 || dist[i] <= 0) continue;
+      const crawled = (dist[i] - inJam) * (segTimes[i] / dist[i]) + inJam / crawlMs;
+      if (crawled > segTimes[i]) {
+        extra += crawled - segTimes[i];
+        segTimes[i] = crawled;
+        segBands[i] = 1;
+      }
+    }
+    h.delayS += extra;
+    if (toM > fromM) zones.push({ fromM, toM, label: h.label, reportId: h.reportId });
+  }
+  return zones;
+}
+
+/** Metres along the route where it passes closest to point c ([x, y]), looking from piece `from` for at most spanM metres. */
+function closestAlongM(c, points, dist, cum, from, spanM) {
+  let best = Infinity, at = cum[from];
+  for (let i = from; i < dist.length && cum[i] - cum[from] <= spanM; i++) {
+    const a = points[i], b = points[i + 1];
+    const t = closestFraction(c, a, b);
+    const d = Math.hypot(c[0] - (a[0] + t * (b[0] - a[0])), c[1] - (a[1] + t * (b[1] - a[1])));
+    if (d < best) { best = d; at = cum[i] + t * dist[i]; }
+  }
+  return at;
 }
 
 /**

@@ -110,6 +110,9 @@ export function createDriveSimulator({ api, onMove, onRouteChanged, onArrive, on
         adopt(decision.current, odoAtAsk);
       } else if (decision.shouldSwitch) {
         drive.noWayThrough = false;
+        // First take the current route's fresh timings (e.g. a new jam ahead), so that if you
+        // press "Keep", or wait before answering, the car already drives with them.
+        adopt(decision.current, odoAtAsk);
         const closedAhead = decision.current.summary.blocked;
         const doSwitch = () => {
           if (d !== drive) return;

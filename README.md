@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-102 tests check, among other things:
+108 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -55,6 +55,7 @@ npm test
 - a car starting right next to a closure may drive away from it but not into it
 - a hazard's queue that LTA's live speed already shows is not counted twice; live-speed coverage is reported per route
 - a bad jam with no incident reported still triggers detours; optional requests share one time budget and are never sent twice
+- a reported jam is a 500 m crawl at 8 km/h: the route time includes it, the car really crawls (and slows before it), two reports on one queue don't count twice, and the driver is rerouted only when going round is faster
 - the routing adapter: "no route" (HTTP 400 from OSRM) is an answer, not a failure; broken replies become a clear error; the same question is answered from memory
 - while driving, the server is asked for new routes only when traffic or reports changed; a switch takes over from where the car really is, and a switch that comes too late is refused
 - driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
@@ -83,8 +84,11 @@ npm test
    - Click it several times, or place **⛔ Closure**s by hand, to block every way.
    - When no open way is found, you get **"⛔ No open route found"**, and the car stops in front of the closure ("⛔ stopped: road closed ahead"). When not driving, the route cards show **⛔ Closed**. ("Found", not "impossible": the search tries a limited number of detours. It says so if part of the search could not be done.)
    - Click a ⛔ → **Lift this closure**. The car finds the reopened road and drives on.
-10. Untick **Auto-reroute** and repeat step 9. This time it asks **Switch / Keep**.
-11. Click **Clear reports** when done.
+10. **Sudden jam:** while driving, click **🚗 Jam ahead**. The 500 m of road before a spot ahead now crawl at 8 km/h (shown red on the route).
+    - If going round is faster you get **"↪ Rerouted: saves … min, avoids Reported jam"**.
+    - If not, the car stays: the speedometer says **"Slowing down: jam ahead"**, then **"Crawling: reported jam"** at 8 km/h, then speeds up again after it.
+11. Untick **Auto-reroute** and repeat step 9 or 10. This time it asks **Switch / Keep**. With **Keep**, the car drives into the jam and crawls through it.
+12. Click **Clear reports** when done.
 
 ---
 

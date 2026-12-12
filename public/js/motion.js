@@ -8,7 +8,8 @@
 
      The speed it may go is the LOWEST of:
        - your top speed (the "Top speed" slider)
-       - the live traffic speed on this stretch of road
+       - the live traffic speed on this stretch of road (in a reported jam:
+         a crawl, so the car really crawls through it)
        - a safe speed for the next bend: the sharper the bend, the slower
          (tight junction turns ≈ 20 km/h; gentle curves barely matter).
          It brakes for the bend BEFORE it gets there.
@@ -77,6 +78,9 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0, startA
 
   // --- Traffic speed of each piece (m/s), from the live driving time the server gave us.
   const trafficSpeed = dist.map((d, i) => (segTimes[i] > 0 ? d / segTimes[i] : Infinity));
+  // --- Which pieces are in a reported jam (the server made them crawl): only used to say WHY the car is slow.
+  const inJam = dist.map((d, i) => (route.jams || []).some(j => cum[i] < j.toM && cum[i + 1] > j.fromM));
+  const trafficWhy = i => (inJam[i] ? 'crawling in a jam' : 'traffic');
 
   // --- How sharply the road turns at each corner point (radians), and over how long.
   const xy = coords.map(([lon, lat]) => toMetres(lat, lon));
@@ -129,7 +133,8 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0, startA
       const lenAround = Math.min(((dist[i - 1] || 0) + (dist[i] || 0)) / 2, PHYSICS.turnSpreadM);
       const bend = i > 0 && i < n ? bendSpeed(turn[i], lenAround) : Infinity;
       const traffic = Math.min(trafficSpeed[i - 1] ?? Infinity, trafficSpeed[i] ?? Infinity);
-      const options = [[m.top, 'top speed'], [bend, 'slowing for a bend'], [traffic, 'traffic']];
+      const trafficReason = inJam[i] || inJam[i - 1] ? 'slowing for a jam ahead' : 'traffic';
+      const options = [[m.top, 'top speed'], [bend, 'slowing for a bend'], [traffic, trafficReason]];
       if (i === n) options.push([0, 'arriving']);
       [cornerLimit[i], cornerWhy[i]] = options.reduce((lo, o) => (o[0] < lo[0] ? o : lo));
     }
@@ -153,7 +158,7 @@ export function createMotion(route, clock, { topSpeedKmh = 70, speed = 0, startA
     while (stops[m.next] && stops[m.next].at - PHYSICS.stopGapM - m.s < -PHYSICS.behindM) { m.next++; m.committed = false; m.stoppedAtLight = false; }
     const limits = [
       [m.top, 'top speed'],
-      [trafficSpeed[i], 'traffic'],
+      [trafficSpeed[i], trafficWhy(i)],
       // what still lets us slow down in time for the next corner (and everything after it)
       [Math.sqrt(cornerLimit[i + 1] ** 2 + 2 * PHYSICS.brakeComfort * Math.max(0, dist[i] - intoPiece)), cornerWhy[i + 1]],
     ];
