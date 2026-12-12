@@ -36,11 +36,21 @@ export function showStatusError(message) {
 }
 
 // --- Key box ------------------------------------------------------------------
-export function showKeyState(hasKey) {
+/** canChange = false on the hosted app: the key is set in the host's settings, so the box is hidden. */
+export function showKeyState(hasKey, canChange = true) {
+  $('keyBox').hidden = !canChange;
+  if (!canChange) return;
   $('keyState').textContent = hasKey ? 'Saved' : 'Not set';
   $('keyState').className = 'pill ' + (hasKey ? 'ok' : 'no');
   $('keyClear').hidden = !hasKey;
   if (!hasKey) $('keyBox').open = true;
+}
+
+/** Says who sees the reports: everyone (on your computer) or only you (hosted online). */
+export function showReportScope(isPrivate) {
+  $('reportScope').textContent = isPrivate
+    ? 'Your reports are private: they only change your own routes'
+    : 'Reports are shared with everyone using this app';
 }
 export const showKeyMessage = text => { $('keyMsg').textContent = text; };
 

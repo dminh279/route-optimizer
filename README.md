@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-94 tests check, among other things:
+102 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -59,6 +59,7 @@ npm test
 - while driving, the server is asked for new routes only when traffic or reports changed; a switch takes over from where the car really is, and a switch that comes too late is refused
 - driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
 - bad input is rejected, and `.env` can't be downloaded
+- hosted mode: the key can't be changed, changes are only accepted from the app's own address, each visitor's reports are private, and request limits work per visitor and overall
 
 ### Try it by hand (about 10 minutes)
 1. `npm start`. The terminal should say **"Using LIVE LTA DataMall data"** and **"Traffic loaded: …143,000 road links…"**.
@@ -122,6 +123,7 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 20b | `public/js/motion.js` | The car's driving physics: speeding up, slowing for bends, braking for red lights and closures (its constants are in `PHYSICS` at the top) |
 | 21 | `public/js/api.js`, `util.js` | Talking to the server; small helpers |
 | 22 | `test/*.test.js` | The automated tests, each named in plain English |
+| 23 | `render.yaml`, `.node-version` | How Render runs the app online (see "Put it online") |
 
 ---
 
@@ -130,8 +132,25 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 DATAMALL_ACCOUNT_KEY=...     your LTA DataMall AccountKey
 PORT=3000                    optional: another port
 ROUTING_URL=https://...      optional: your own OSRM server
+HOSTED=true                  optional: hosted mode (automatic on Render), see below
+PUBLIC_URL=https://...       hosted: the app's address, if you give it your own domain
+CONTACT_EMAIL=...            hosted: your contact, sent with place searches (OpenStreetMap asks for one)
 ```
-Behaviour settings (delays, distances, refresh times) are in `server/core/settings.js`.
+Behaviour settings (delays, distances, refresh times, request limits) are in `server/core/settings.js`.
+
+## Put it online (Render)
+The repo already contains `render.yaml`, which tells Render how to run the app (Singapore region, free plan).
+
+1. Sign up at [render.com](https://render.com) with your GitHub account, and let it see the `route-optimizer` repository.
+2. In Render: **New → Blueprint**, pick `route-optimizer`. Render reads `render.yaml`.
+3. It asks for **`DATAMALL_ACCOUNT_KEY`**: paste your key there. It is stored in Render, never in the repo. (Render asks only this once; to change it later, use the service's **Environment** page.)
+4. Optional, on the **Environment** page: add `CONTACT_EMAIL` (your contact for OpenStreetMap's search service).
+5. Wait for the deploy, then open `https://<your-app>.onrender.com/api/status`. You should see `"mode":"live"` and `"hosted":true`.
+6. Every push to `main` deploys again automatically.
+
+On Render the app runs in **hosted mode**: the key box is hidden, each visitor's reports are private to their browser, and each visitor gets a fair share of requests. On the free plan it sleeps after 15 minutes without visitors; the first visit after that takes about a minute, plus the traffic load.
+
+**Free plan speed:** it gets 0.1 of a CPU. Loading all traffic takes ~2 s of CPU time on a normal PC (measured), so on the free plan expect the first load to take ~20–30 s, and the app to feel slow for several seconds every 5 minutes while speed bands refresh. Fine for a demo; a paid plan with more CPU removes the pauses. It uses ~250–310 MB of the free plan's 512 MB memory.
 
 ## Troubleshooting
 | Problem | Fix |
@@ -142,4 +161,6 @@ Behaviour settings (delays, distances, refresh times) are in `server/core/settin
 | `Routing engine replied HTTP 429` or "not reachable" | The public OSRM demo server is busy. Wait a minute and try again. |
 | "No open route found … part of the search could not be done" | The routing server did not answer every detour request in time (8 s budget). Try again: answers it did give are remembered, so the retry is quicker. |
 | `Search failed: … HTTP 429` | Too many searches. Wait a little; Nominatim allows about 1 per second. |
+| "Too many requests from you" / "The app is busy" (hosted) | The hosted app's request limits. Wait a minute. The numbers are in `settings.hosted`. |
+| Hosted app shows **Demo data** | `DATAMALL_ACCOUNT_KEY` is missing on Render's **Environment** page. Add it; Render redeploys. |
 | A new feature doesn't work after updating code | Restart the server (`Ctrl+C`, then `npm start`), or use `npm run dev`, which restarts automatically. |

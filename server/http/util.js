@@ -7,6 +7,7 @@
                       Traffic data shrinks ~5-10x, so devices download much less.
      - readJsonBody:  read the JSON the browser sent (with a size limit)
      - isFromThisApp: block other websites from changing things here
+     - visitorId / clientAddress: who is asking (private reports, request limits)
      - parsePoint / parseRoute: check incoming data is sensible before using it
    ============================================================================ */
 
@@ -48,11 +49,34 @@ export function readJsonBody(req, maxBytes = 5_000_000) {
 /**
  * Changes (POST/DELETE) are only accepted from this app's own page, or from
  * tools like curl that send no Origin. This stops a random website you visit
- * from, say, overwriting your DataMall key in the background.
+ * from, say, adding reports or overwriting your DataMall key in the background.
+ *   On your computer: the page must come from localhost.
+ *   Hosted: the page must come from the app's own address (publicUrls, or the
+ *   same address the request was sent to). A localhost page is someone else's site there.
  */
-export function isFromThisApp(req) {
+export function isFromThisApp(req, { hosted = false, publicUrls = [] } = {}) {
   const origin = req.headers.origin;
-  return !origin || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (!origin) return true;
+  if (!hosted) return /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+  if (publicUrls.includes(origin)) return true;
+  try { return new URL(origin).host === req.headers.host; } catch { return false; }
+}
+
+/** The visitor's browser id (sent by public/js/api.js), or 'anonymous' if missing or malformed. */
+export function visitorId(req) {
+  const id = String(req.headers['x-visitor-id'] || '');
+  return /^[A-Za-z0-9-]{8,64}$/.test(id) ? id : 'anonymous';
+}
+
+/**
+ * Who is asking, for request limits. Hosted, every request arrives through the host's
+ * proxy, so the visitor's own address is the first entry of X-Forwarded-For.
+ * (Render does not document this header; a visitor could fake it, which is why there
+ * is also a limit for all visitors together, see app.js.)
+ */
+export function clientAddress(req, { hosted = false } = {}) {
+  const forwarded = hosted ? String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() : '';
+  return forwarded || req.socket?.remoteAddress || 'unknown';
 }
 
 /** Checks `value` is a { lat, lon } point inside Singapore (numbers or number-strings). */

@@ -22,32 +22,41 @@
      POST   /api/reports  { kind: 'jam'|'flood'|'closure', lat, lon } → add a report
      DELETE /api/reports?id=N               Remove one report (e.g. lift a road closure)
      DELETE /api/reports                    Remove all reports
-     GET    /api/key                        { hasKey }  (the key itself is never sent out)
-     POST   /api/key      { key }           → check with DataMall, then save to .env
+     GET    /api/key                        { hasKey, canChange }  (the key itself is never sent out)
+     POST   /api/key      { key }           → check with DataMall, then save to .env (403 when hosted)
+     GET    /api/health                     "I'm alive" (handled in app.js; loads nothing)
+
+   Every handler gets { body, query, visitor }. visitor = the browser's id: when the
+   app is hosted, it picks that visitor's private report list (services/reportStore.js).
    ============================================================================ */
 
 import { collectHazards } from '../core/hazards.js';
 import { planRoutes, decideReroute } from '../core/planner.js';
 import { selectNearby } from '../services/trafficService.js';
-import { ValidationError } from '../lib/errors.js';
+import { ValidationError, ForbiddenError } from '../lib/errors.js';
 import { parsePoint, parseRoute } from './util.js';
 
 const NEARBY_RADIUS_KM = { min: 0.5, max: 5, default: 3 };
 
-export function createApi({ traffic, reports, engine, keys, geocoder }) {
-  // Gathers what the Brain needs: the speed lookup, traffic-light junctions, and every current hazard,
-  // plus a version string that changes whenever any of that changes (new download, new report).
-  async function currentTraffic() {
+export function createApi({ traffic, reports: book, engine, keys, geocoder, hosted = false }) {
+  // Gathers what the Brain needs: the speed lookup, traffic-light junctions, and every current hazard
+  // (with this visitor's reports), plus a version string that changes whenever any of that changes
+  // (new download, new report).
+  async function currentTraffic(reports) {
     const snap = await traffic.snapshot();
     const hazards = collectHazards({ incidents: snap.incidents, floods: snap.floods, faultyLights: snap.faultyLights, reports: reports.list() });
     return { speedIndex: snap.speed.index, junctions: snap.signals.index, hazards, version: `${snap.version}.${reports.version()}` };
   }
+  // Tells the page how this server is set up (the key box and the reports text depend on it).
+  const setup = { hosted, reportsArePrivate: book.privatePerVisitor };
 
   return {
-    'GET /api/status': async () => {
+    'GET /api/status': async ({ visitor }) => {
       const snap = await traffic.snapshot();
+      const reports = book.forVisitor(visitor);
       return {
         mode: snap.mode,
+        ...setup,
         hasKey: keys.hasKey(),
         updatedAt: snap.updatedAt,
         routingEngine: engine.name,
@@ -67,9 +76,10 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       };
     },
 
-    'GET /api/traffic': async ({ query }) => {
+    'GET /api/traffic': async ({ query, visitor }) => {
       const snap = await traffic.snapshot();
-      const base = { mode: snap.mode, updatedAt: snap.updatedAt, roadLinks: snap.speed.count, errors: snap.errors };
+      const reports = book.forVisitor(visitor);
+      const base = { mode: snap.mode, ...setup, updatedAt: snap.updatedAt, roadLinks: snap.speed.count, errors: snap.errors };
 
       // Nearby view: only what is around one point.
       if (query.has('near')) {
@@ -107,10 +117,10 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
         label: road ? `Near ${road}` : `${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}` };
     },
 
-    'POST /api/routes': async ({ body }) => {
+    'POST /api/routes': async ({ body, visitor }) => {
       const from = parsePoint(body.from, 'from');
       const to = parsePoint(body.to, 'to');
-      const t = await currentTraffic();
+      const t = await currentTraffic(book.forVisitor(visitor));
       const { routes, incomplete } = await planRoutes({ from, to, engine, traffic: t });
       // noWayThrough: routes exist, but every one we found runs into a closed road.
       // searchIncomplete: and some of the search for a way around could not be done (a request failed / took too long).
@@ -121,11 +131,11 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       };
     },
 
-    'POST /api/reroute': async ({ body }) => {
+    'POST /api/reroute': async ({ body, visitor }) => {
       const position = parsePoint(body.position, 'position');
       const to = parsePoint(body.to, 'to');
       const current = parseRoute(body.current, 'current');
-      const t = await currentTraffic();
+      const t = await currentTraffic(book.forVisitor(visitor));
       // Look for other routes only if the traffic picture changed since the driver's last look.
       const explore = typeof body.trafficVersion !== 'string' || body.trafficVersion !== t.version;
       const d = await decideReroute({ position, to, current, engine, traffic: t, explore });
@@ -143,9 +153,10 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       };
     },
 
-    'GET /api/reports': async () => ({ reports: reports.list() }),
-    'POST /api/reports': async ({ body }) => ({ report: reports.add(body) }),
-    'DELETE /api/reports': async ({ query }) => {
+    'GET /api/reports': async ({ visitor }) => ({ reports: book.forVisitor(visitor).list() }),
+    'POST /api/reports': async ({ body, visitor }) => ({ report: book.forVisitor(visitor).add(body) }),
+    'DELETE /api/reports': async ({ query, visitor }) => {
+      const reports = book.forVisitor(visitor);
       if (query.has('id')) {
         if (!reports.remove(query.get('id'))) throw new ValidationError('No report with that id (it may have expired).');
         return { ok: true };
@@ -154,8 +165,12 @@ export function createApi({ traffic, reports, engine, keys, geocoder }) {
       return { ok: true };
     },
 
-    'GET /api/key': async () => ({ hasKey: keys.hasKey() }),
-    'POST /api/key': async ({ body }) => ({ ok: true, ...(await keys.setKey(body.key)) }),
+    // Hosted: the key lives in the host's secret settings, and visitors must not be able to change it.
+    'GET /api/key': async () => ({ hasKey: keys.hasKey(), canChange: !hosted }),
+    'POST /api/key': async ({ body }) => {
+      if (hosted) throw new ForbiddenError('The key cannot be changed on the hosted app. Set DATAMALL_ACCOUNT_KEY in the host\'s settings.');
+      return { ok: true, ...(await keys.setKey(body.key)) };
+    },
   };
 }
 

@@ -11,6 +11,18 @@
      DATAMALL_ACCOUNT_KEY=...     your LTA DataMall AccountKey (no key → demo data)
      PORT=3000                    the port the web page is served on
      ROUTING_URL=https://...      your own OSRM server instead of the public demo one
+
+   HOSTED MODE (putting the app online, e.g. on Render). Turned on by
+   HOSTED=true, and automatically on Render (which always sets RENDER=true).
+   Then the app:
+     - accepts visitors from other computers (listens on 0.0.0.0)
+     - turns the key box off: the key comes from the host's secret settings
+     - keeps each visitor's reports private to their browser
+     - limits how many requests each visitor can make
+   More settings for hosted mode:
+     PUBLIC_URL=https://...       the app's own address, if you give it your own domain
+     CONTACT_EMAIL=you@...        sent with place searches, as OpenStreetMap's rules ask
+     HOST=...                     override the address the server listens on
    ============================================================================ */
 
 import fs from 'node:fs';
@@ -26,11 +38,19 @@ export function cleanKey(raw) {
 
 export function loadConfig(envFile = ENV_FILE) {
   try { process.loadEnvFile(envFile); } catch { /* no .env yet: run on demo data */ }
+  const env = process.env;
+  const hosted = env.HOSTED === 'true' || env.RENDER === 'true';
   return {
-    port: Number(process.env.PORT) || 3000,
-    host: '127.0.0.1', // only this computer can open the app (keeps the key endpoint private)
-    datamallKey: cleanKey(process.env.DATAMALL_ACCOUNT_KEY),
-    routingUrl: (process.env.ROUTING_URL || 'https://router.project-osrm.org').replace(/\/+$/, ''),
+    hosted,
+    port: Number(env.PORT) || 3000,
+    // On your computer: only this computer can open the app (keeps the key box private).
+    // Hosted: everyone can (Render requires 0.0.0.0).
+    host: env.HOST || (hosted ? '0.0.0.0' : '127.0.0.1'),
+    // The app's own web addresses (Render sets RENDER_EXTERNAL_URL itself).
+    publicUrls: [env.PUBLIC_URL, env.RENDER_EXTERNAL_URL].filter(Boolean).map(u => u.trim().replace(/\/+$/, '')),
+    contactEmail: (env.CONTACT_EMAIL || '').trim(),
+    datamallKey: cleanKey(env.DATAMALL_ACCOUNT_KEY),
+    routingUrl: (env.ROUTING_URL || 'https://router.project-osrm.org').replace(/\/+$/, ''),
     publicDir: path.join(ROOT, 'public'),
     envFile,
   };

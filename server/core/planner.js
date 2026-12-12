@@ -24,8 +24,10 @@
         - re-scores what is left of the current route with the newest traffic
         - plans fresh routes from the car's position, but ONLY if something
           changed since we last looked (new traffic data or reports).
-          If nothing changed, the best route then is still the best now, so
-          asking the routing engine again would only waste a request.
+          If nothing changed, looking again almost never finds anything
+          better (0 of 12 live checks did), so it is not worth a request each
+          time. (Not a guarantee: the engine's suggestions depend on where
+          you start, so a fresh look from further along occasionally could.)
         - says "switch" if the best new route saves at least
           SETTINGS.rerouteMinSavingS, or if it is open while the current one
           is closed; says "no open route found" if every route it tried is closed
@@ -210,8 +212,8 @@ export function rankRoutes(routes) {
  * Question 2: should the driver at `position` switch away from `current`
  * (the part of their route still ahead) to reach `to`?
  * explore = false: nothing has changed since the last time we looked for routes from this
- *   trip (same traffic data, same reports). Then the best route found then is still the best,
- *   so we only re-time the current route and do NOT ask the routing engine again.
+ *   trip (same traffic data, same reports). A fresh look would almost never find anything
+ *   better, so we only re-time the current route and do NOT ask the routing engine again.
  * Returns { shouldSwitch, noWayThrough, savingS, reason, current, best, explored, incomplete }.
  */
 export async function decideReroute({ position, to, current, engine, traffic, explore = true }) {

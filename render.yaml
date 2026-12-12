@@ -1,0 +1,19 @@
+# Render "Blueprint": tells Render how to build and run Reroute SG.
+# In Render: New → Blueprint → pick this repository. Render reads this file and
+# asks you once for the values marked "sync: false" (your DataMall key).
+# Step-by-step: README.md, "Put it online (Render)".
+services:
+  - type: web
+    name: reroute-sg
+    runtime: node
+    region: singapore            # next to LTA DataMall; Render cannot change this later
+    plan: free                   # sleeps after 15 min without visitors, ~1 min to wake up
+    buildCommand: npm install    # nothing to install (no packages), but Render requires a build command
+    startCommand: npm start
+    healthCheckPath: /api/health # answers at once and downloads nothing
+    autoDeployTrigger: commit    # redeploy on every push to the linked branch
+    envVars:
+      - key: HOSTED              # key box off, private reports, request limits (see server/config.js)
+        value: "true"
+      - key: DATAMALL_ACCOUNT_KEY
+        sync: false              # Render asks for it when you create the Blueprint; never put it in this file

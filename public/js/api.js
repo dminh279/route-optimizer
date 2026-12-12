@@ -9,12 +9,26 @@
    The browser never talks to DataMall, the routing engine or the place
    search directly: it always goes through our server. That keeps your key
    private and lets a future phone app use the exact same server.
+
+   Every request carries this browser's random id ("x-visitor-id"). When the
+   app is hosted online, the server uses it to keep your reports private to
+   you. It identifies the browser, not the person, and holds nothing else.
    ============================================================================ */
+
+/** A random id for this browser, remembered between visits (a new one each visit if storage is blocked). */
+const VISITOR_ID = (() => {
+  const make = () => (crypto.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
+  try {
+    let id = localStorage.getItem('rerouteSG.visitor');
+    if (!id) { id = make(); localStorage.setItem('rerouteSG.visitor', id); }
+    return id;
+  } catch { return make(); }
+})();
 
 async function call(method, url, body) {
   const res = await fetch(url, {
     method,
-    headers: body ? { 'content-type': 'application/json' } : {},
+    headers: { 'x-visitor-id': VISITOR_ID, ...(body ? { 'content-type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));

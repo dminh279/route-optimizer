@@ -112,7 +112,7 @@ button.icon { padding: 6px 8px; line-height: 1; }
   padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.2); max-width: min(480px, calc(100vw - 32px));
   display: flex; gap: 10px; align-items: center;
 }
-#banner[hidden] { display: none; }
+#banner[hidden], #keyBox[hidden] { display: none; }
 
 .leaflet-container { background: var(--bg); font: inherit; }
 /* Muted map in light mode, inverted map in dark mode, so the traffic colours stand out. */

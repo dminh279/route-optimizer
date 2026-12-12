@@ -22,7 +22,7 @@ import { createDataMallSource } from './adapters/datamall.js';
 import { createDemoSource } from './adapters/demoData.js';
 import { createNominatimGeocoder } from './adapters/nominatim.js';
 import { createTrafficService } from './services/trafficService.js';
-import { createReportStore } from './services/reportStore.js';
+import { createReportBook } from './services/reportStore.js';
 import { createKeyService } from './services/keyService.js';
 import { createApp } from './app.js';
 
@@ -32,16 +32,23 @@ const config = loadConfig();
 const getSource = () => (config.datamallKey ? createDataMallSource({ key: config.datamallKey }) : createDemoSource());
 
 const engine = createOsrmEngine({ baseUrl: config.routingUrl });
-const geocoder = createNominatimGeocoder();
+// OpenStreetMap's search rules ask apps to say who runs them: add a contact address when hosted.
+const geocoder = createNominatimGeocoder(config.contactEmail
+  ? { userAgent: `RerouteSG/1.0 (+mailto:${config.contactEmail})` }
+  : {});
 const traffic = createTrafficService({ getSource });
-const reports = createReportStore();
+// Hosted online: every visitor's reports are private to their browser (see reportStore.js).
+const reports = createReportBook({ privatePerVisitor: config.hosted });
 const keys = createKeyService({
   config,
   saveKeyToEnv: key => saveKeyToEnvFile(key, config.envFile),
   onKeyChanged: () => traffic.switchSource(),
 });
 
-const server = createApp({ traffic, reports, engine, keys, geocoder, publicDir: config.publicDir });
+const server = createApp({
+  traffic, reports, engine, keys, geocoder, publicDir: config.publicDir,
+  hosted: config.hosted, publicUrls: config.publicUrls,
+});
 
 server.on('error', err => {
   if (err.code === 'EADDRINUSE') {
@@ -53,8 +60,14 @@ server.on('error', err => {
 });
 
 server.listen(config.port, config.host, async () => {
-  console.log(`Reroute SG is running at http://localhost:${config.port}`);
-  console.log(config.datamallKey ? 'Using LIVE LTA DataMall data.' : 'No DataMall key yet: using DEMO data. Add your key in the app or in .env.');
+  if (config.hosted) {
+    console.log(`Reroute SG is running in HOSTED mode on port ${config.port}${config.publicUrls[0] ? ` (${config.publicUrls[0]})` : ''}.`);
+    console.log('Hosted mode: key box off, reports private to each visitor, request limits on.');
+  } else {
+    console.log(`Reroute SG is running at http://localhost:${config.port}`);
+  }
+  console.log(config.datamallKey ? 'Using LIVE LTA DataMall data.'
+    : `No DataMall key yet: using DEMO data. ${config.hosted ? 'Set DATAMALL_ACCOUNT_KEY in the host\'s settings.' : 'Add your key in the app or in .env.'}`);
   console.log(`Routing engine: ${config.routingUrl}`);
   // Start downloading traffic now, so the first page load is quick.
   const snap = await traffic.snapshot();
