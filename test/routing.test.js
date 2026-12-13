@@ -2,7 +2,7 @@
 // how replies are understood, and that the same question is not sent twice.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createOsrmEngine } from '../server/adapters/osrm.js';
+import { createOsrmEngine, PUBLIC_OSRM_SERVER } from '../server/adapters/osrm.js';
 import { UpstreamError } from '../server/lib/errors.js';
 
 const A = { lat: 1.30, lon: 103.80 }, B = { lat: 1.31, lon: 103.81 };
@@ -50,10 +50,68 @@ test('real failures are reported as an outside-service problem (HTTP 502), never
   await assert.rejects(unreachable.route([A, B]), /not reachable/);
 });
 
+test('"not reachable" says WHY (Node\'s fetch hides it in e.cause): refused, unknown name, time-out', async () => {
+  const failWith = cause => async () => { throw Object.assign(new TypeError('fetch failed'), { cause }); };
+  const refused = createOsrmEngine({ fetchImpl: failWith({ code: 'ECONNREFUSED' }) });
+  await assert.rejects(refused.route([A, B]), /not reachable \(fetch failed: ECONNREFUSED\)/);
+  const unknown = createOsrmEngine({ fetchImpl: failWith(new Error('getaddrinfo ENOTFOUND example.invalid')) });
+  await assert.rejects(unknown.route([A, B]), /fetch failed: getaddrinfo ENOTFOUND/);
+  const slow = createOsrmEngine({ fetchImpl: async () => { throw new DOMException('timed out', 'TimeoutError'); } });
+  await assert.rejects(slow.route([A, B]), /not reachable \(no answer in time\)/);
+});
+
+test('the free public server\'s rules: every request says which app sends it', async () => {
+  let headers;
+  const fetchImpl = async (url, opts) => { headers = opts.headers; return new Response(JSON.stringify(okReply)); };
+  await createOsrmEngine({ fetchImpl, userAgent: 'RerouteSG/1.0 (+https://example.test)' }).route([A, B]);
+  assert.equal(headers['user-agent'], 'RerouteSG/1.0 (+https://example.test)');
+  await createOsrmEngine({ fetchImpl }).route([A, B]);
+  assert.match(headers['user-agent'], /^RerouteSG\//, 'never Node\'s default "node"');
+});
+
+test('the free public server\'s rules: at most one request per second, in order; too long a queue is refused at once', async () => {
+  let time = 0;
+  const waits = [], started = [];
+  const fetchImpl = async url => { started.push(url); return new Response(JSON.stringify(okReply)); };
+  const sleep = async ms => { waits.push(ms); };
+  const engine = createOsrmEngine({ fetchImpl, now: () => time, sleep, maxWaitMs: 2500 });
+  const p = i => ({ lat: 1.30 + i / 1000, lon: 103.80 });
+  // Four different questions at the same moment: they get turns 0 s, 1 s and 2 s from now;
+  // the fourth would wait 3 s (over maxWaitMs) and is refused with a clear "busy" error.
+  const answers = await Promise.allSettled([1, 2, 3, 4].map(i => engine.route([p(i), B])));
+  assert.deepEqual(waits, [0, 1000, 2000]);
+  assert.deepEqual(answers.map(a => a.status), ['fulfilled', 'fulfilled', 'fulfilled', 'rejected']);
+  assert.match(answers[3].reason.message, /busy/);
+  assert.equal(started.length, 3);
+  // Remembered answers need no turn; once time has passed, a new question goes at once.
+  await engine.route([p(1), B]);
+  time += 5000;
+  await engine.route([p(9), B]);
+  assert.deepEqual(waits, [0, 1000, 2000, 0]);
+});
+
+test('own routing server (ROUTING_URL): no waiting between requests', async () => {
+  const waits = [];
+  const engine = createOsrmEngine({
+    baseUrl: 'http://localhost:5000', fetchImpl: async () => new Response(JSON.stringify(okReply)), sleep: async ms => { waits.push(ms); },
+  });
+  await Promise.all([1, 2, 3].map(i => engine.route([{ lat: 1.30 + i / 1000, lon: 103.80 }, B])));
+  assert.deepEqual(waits, []);
+  assert.equal(PUBLIC_OSRM_SERVER, 'https://router.project-osrm.org');
+});
+
+test('a request waiting for its turn gives up when the caller\'s time budget runs out', async () => {
+  const engine = createOsrmEngine({ fetchImpl: async () => new Response(JSON.stringify(okReply)), minGapMs: 5000 });
+  await engine.route([A, B]);                          // takes the first turn
+  const started = Date.now();
+  await assert.rejects(engine.route([B, A], { signal: AbortSignal.timeout(50) }), /out of time/);
+  assert.ok(Date.now() - started < 1000, 'did not wait the full 5 s');
+});
+
 test('the same question is answered from memory (OSRM answers never change); failures are not remembered', async () => {
   let time = 0;
   const fetchImpl = fakeFetch(200, okReply);
-  const engine = createOsrmEngine({ fetchImpl, now: () => time, cacheMinutes: 60 });
+  const engine = createOsrmEngine({ fetchImpl, now: () => time, cacheMinutes: 60, minGapMs: 0 });
   await engine.route([A, B]);
   await engine.route([A, B]);
   assert.equal(fetchImpl.calls, 1, 'the second identical request was not sent');
@@ -64,7 +122,7 @@ test('the same question is answered from memory (OSRM answers never change); fai
   assert.equal(fetchImpl.calls, 3, 'after an hour it asks again (the map may have been updated)');
 
   const failing = fakeFetch(503, 'down');
-  const engine2 = createOsrmEngine({ fetchImpl: failing });
+  const engine2 = createOsrmEngine({ fetchImpl: failing, minGapMs: 0 });
   await assert.rejects(engine2.route([A, B]));
   await assert.rejects(engine2.route([A, B]));
   assert.equal(failing.calls, 2);
@@ -72,7 +130,7 @@ test('the same question is answered from memory (OSRM answers never change); fai
 
 test('memory is limited: the oldest answers are forgotten first', async () => {
   const fetchImpl = fakeFetch(200, okReply);
-  const engine = createOsrmEngine({ fetchImpl, cacheSize: 2 });
+  const engine = createOsrmEngine({ fetchImpl, cacheSize: 2, minGapMs: 0 });
   const p = i => ({ lat: 1.30 + i / 1000, lon: 103.80 });
   await engine.route([p(1), B]);
   await engine.route([p(2), B]);

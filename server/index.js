@@ -31,11 +31,12 @@ const config = loadConfig();
 // Live DataMall data when a key is set, demo data otherwise.
 const getSource = () => (config.datamallKey ? createDataMallSource({ key: config.datamallKey }) : createDemoSource());
 
-const engine = createOsrmEngine({ baseUrl: config.routingUrl });
-// OpenStreetMap's search rules ask apps to say who runs them: add a contact address when hosted.
-const geocoder = createNominatimGeocoder(config.contactEmail
-  ? { userAgent: `RerouteSG/1.0 (+mailto:${config.contactEmail})` }
-  : {});
+// The free OpenStreetMap services (routing, place search) ask every app to say who it is:
+// the app's name plus a contact address (CONTACT_EMAIL) or its public web address.
+const contact = config.contactEmail ? `mailto:${config.contactEmail}` : config.publicUrls[0];
+const userAgent = `RerouteSG/1.0 (${contact ? `+${contact}` : 'local development'})`;
+const engine = createOsrmEngine({ baseUrl: config.routingUrl, userAgent });
+const geocoder = createNominatimGeocoder({ userAgent });
 const traffic = createTrafficService({ getSource });
 // Hosted online: every visitor's reports are private to their browser (see reportStore.js).
 const reports = createReportBook({ privatePerVisitor: config.hosted });

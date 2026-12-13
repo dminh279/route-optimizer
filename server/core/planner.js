@@ -23,11 +23,12 @@
    2. decideReroute: "I'm driving. Should I switch to a different route?"
         - re-scores what is left of the current route with the newest traffic
         - plans fresh routes from the car's position, but ONLY if something
-          changed since we last looked (new traffic data or reports).
-          If nothing changed, looking again almost never finds anything
-          better (0 of 12 live checks did), so it is not worth a request each
-          time. (Not a guarantee: the engine's suggestions depend on where
-          you start, so a fresh look from further along occasionally could.)
+          changed since we last looked (new traffic data or reports), or the
+          car has just taken a new route (the page then asks with no traffic
+          version, see drive.js). With nothing new, looking again found no
+          better route in 83 of 83 measured rechecks, so it is not worth a
+          request each time. Right after a switch onto a detour it is: once
+          past the problem, a fresh look often finds a straighter road.
         - says "switch" if the best new route saves at least
           SETTINGS.rerouteMinSavingS, or if it is open while the current one
           is closed; says "no open route found" if every route it tried is closed

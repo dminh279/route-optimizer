@@ -21,7 +21,8 @@
      - limits how many requests each visitor can make
    More settings for hosted mode:
      PUBLIC_URL=https://...       the app's own address, if you give it your own domain
-     CONTACT_EMAIL=you@...        sent with place searches, as OpenStreetMap's rules ask
+     CONTACT_EMAIL=you@...        sent with routing requests and place searches, as the free
+                                  OpenStreetMap services ask (else the public web address is sent)
      HOST=...                     override the address the server listens on
    ============================================================================ */
 
