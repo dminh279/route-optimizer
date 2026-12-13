@@ -34,7 +34,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-108 tests check, among other things:
+118 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -56,8 +56,9 @@ npm test
 - a hazard's queue that LTA's live speed already shows is not counted twice; live-speed coverage is reported per route
 - a bad jam with no incident reported still triggers detours; optional requests share one time budget and are never sent twice
 - a reported jam is a 500 m crawl at 8 km/h: the route time includes it, the car really crawls (and slows before it), two reports on one queue don't count twice, and the driver is rerouted only when going round is faster
-- the routing adapter: "no route" (HTTP 400 from OSRM) is an answer, not a failure; broken replies become a clear error; the same question is answered from memory
-- while driving, the server is asked for new routes only when traffic or reports changed; a switch takes over from where the car really is, and a switch that comes too late is refused
+- the routing adapter: "no route" (HTTP 400 from OSRM) is an answer, not a failure; broken replies become a clear error that says why (refused, unknown address, no answer in time) and is written to the server log; the same question is answered from memory
+- the free routing server's rules are kept: every request says which app sends it, requests start at least 1 s apart and in order, a queue that is too long is refused at once, and your own routing server has no wait
+- while driving, the server is asked for new routes only when traffic or reports changed, or on the 3 rechecks after the car takes a new route (a switch, or a drive starting on a detour); a switch takes over from where the car really is, and a switch that comes too late is refused
 - driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
 - bad input is rejected, and `.env` can't be downloaded
 - hosted mode: the key can't be changed, changes are only accepted from the app's own address, each visitor's reports are private, and request limits work per visitor and overall
@@ -138,7 +139,7 @@ PORT=3000                    optional: another port
 ROUTING_URL=https://...      optional: your own OSRM server
 HOSTED=true                  optional: hosted mode (automatic on Render), see below
 PUBLIC_URL=https://...       hosted: the app's address, if you give it your own domain
-CONTACT_EMAIL=...            hosted: your contact, sent with place searches (OpenStreetMap asks for one)
+CONTACT_EMAIL=...            hosted: your contact, sent with routing and place searches (the free OpenStreetMap services ask for one)
 ```
 Behaviour settings (delays, distances, refresh times, request limits) are in `server/core/settings.js`.
 
@@ -148,7 +149,7 @@ The repo already contains `render.yaml`, which tells Render how to run the app (
 1. Sign up at [render.com](https://render.com) with your GitHub account, and let it see the `route-optimizer` repository.
 2. In Render: **New → Blueprint**, pick `route-optimizer`. Render reads `render.yaml`.
 3. It asks for **`DATAMALL_ACCOUNT_KEY`**: paste your key there. It is stored in Render, never in the repo. (Render asks only this once; to change it later, use the service's **Environment** page.)
-4. Optional, on the **Environment** page: add `CONTACT_EMAIL` (your contact for OpenStreetMap's search service).
+4. Optional, on the **Environment** page: add `CONTACT_EMAIL` (your contact for the free OpenStreetMap routing and search services; without it, the app's web address is sent).
 5. Wait for the deploy, then open `https://<your-app>.onrender.com/api/status`. You should see `"mode":"live"` and `"hosted":true`.
 6. Every push to `main` deploys again automatically.
 
@@ -162,7 +163,8 @@ On Render the app runs in **hosted mode**: the key box is hidden, each visitor's
 | Still shows **Demo data** | The key must be in `.env` (not `.env.example`). Restart the server after editing `.env`. |
 | `Port 3000 is already in use` | Another copy is running. Close it, or set `PORT=3001` in `.env`. |
 | `DataMall … HTTP 401` | The key is wrong or not active yet. |
-| `Routing engine replied HTTP 429` or "not reachable" | The public OSRM demo server is busy. Wait a minute and try again. |
+| "Routing engine not reachable (fetch failed: …)" | The free public routing server did not answer. The word after `fetch failed:` says why: `ECONNREFUSED` / `ECONNRESET` = it refused us (it is down, or it has blocked this address: cloud hosts like Render share addresses with many other apps), `ENOTFOUND` = no internet, "no answer in time" = overloaded. On Render the reason is also in the **Logs** page. Wait and try again; if it keeps refusing only online, use your own routing server (`ROUTING_URL`). |
+| "Routing engine busy …" or `HTTP 429` from the routing engine | The free routing server allows one request per second, and the app keeps to that by queueing. Wait a few seconds. |
 | "No open route found … part of the search could not be done" | The routing server did not answer every detour request in time (8 s budget). Try again: answers it did give are remembered, so the retry is quicker. |
 | `Search failed: … HTTP 429` | Too many searches. Wait a little; Nominatim allows about 1 per second. |
 | "Too many requests from you" / "The app is busy" (hosted) | The hosted app's request limits. Wait a minute. The numbers are in `settings.hosted`. |

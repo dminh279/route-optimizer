@@ -75,6 +75,8 @@ export function createApp({
       } catch (e) {
         const status = e.status || 500;
         if (status === 500) console.error(e);
+        // An outside service failed (routing, place search): note why, so the host's logs show it.
+        else if (status === 502) console.warn(`${endpoint}: ${e.message}`);
         return sendJson(res, status, { error: e.message }, req);
       }
     }

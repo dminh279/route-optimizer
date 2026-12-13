@@ -177,3 +177,19 @@ test('the web page is served, but files outside public/ (like .env) are not', as
   assert.notEqual((await fetch(`${base}/..%2f.env`)).status, 200);
   assert.equal((await fetch(`${base}/api/nope`)).status, 404);
 });
+
+test('when the routing engine fails, the page gets HTTP 502 with the reason, and the server log says why', async () => {
+  const { UpstreamError } = await import('../server/lib/errors.js');
+  const realRoute = engine.route, realWarn = console.warn, logged = [];
+  engine.route = async () => { throw new UpstreamError('Routing engine not reachable (fetch failed: ECONNREFUSED)'); };
+  console.warn = (...args) => logged.push(args.join(' '));
+  try {
+    const res = await post('/api/routes', { from: { lat: 1.36, lon: 103.95 }, to: { lat: 1.30, lon: 103.83 } });
+    assert.equal(res.status, 502);
+    assert.match((await res.json()).error, /ECONNREFUSED/);
+    assert.ok(logged.some(l => l.includes('POST /api/routes') && l.includes('ECONNREFUSED')), 'logged for the host\'s logs');
+  } finally {
+    engine.route = realRoute;
+    console.warn = realWarn;
+  }
+});
