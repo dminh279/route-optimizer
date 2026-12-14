@@ -18,13 +18,15 @@
  │  HTTP       the front door       app.js, http/api.js                │
  │  SERVICES   remember things      trafficService, reportStore, keys  │
  │  BRAIN      decide (pure logic)  core/: planner, scoring, speedIndex│
- │  ADAPTERS   talk to outside      adapters/: datamall, osrm,         │
+ │  ADAPTERS   talk to outside      adapters/: datamall, osrm, astar,  │
  │                                  nominatim, demo                    │
  └────────▲────────────────────────▲─────────────────────▲─────────────┘
           │                        │                     │
    LTA DataMall API         OSRM routing engine    Nominatim place search
  (speed bands, incidents,  (roads, candidate       (name / postal code
-  floods)                   routes)                 → position)
+  floods)                   routes), OR our own     → position)
+                            A* on a road graph file
+                            (ROUTING_ENGINE=astar)
 ```
 
 Think of a restaurant:
@@ -45,7 +47,7 @@ Think of a restaurant:
 | **Services** | `server/services/` | Keeps traffic fresh, stores reports, handles the key | The only place that holds state (memory, `.env`) |
 | **Brain** | `server/core/` | Scores routes, picks the best, decides when to reroute | **Pure**: no internet, no files, no clock. Everything comes in as arguments. |
 | **Shared** | `shared/` | Rules and maths both sides must agree on (when a simulated light is red/green; distances and bearings) | Pure, **no imports at all**, so it runs unchanged in Node and the browser (served at `/shared/…`) |
-| **Adapters** | `server/adapters/` | Talks to DataMall and OSRM, converts their formats | The **only** place that knows an outside service's format |
+| **Adapters** | `server/adapters/` | Talks to DataMall and OSRM, converts their formats; loads our own road graph file (`astar.js`) | The **only** place that knows an outside service's format, or reads a data file |
 | **Setup** | `server/index.js`, `server/config.js` | Builds the real parts and plugs them together | The only place that chooses real services vs fakes |
 
 ---
@@ -78,7 +80,7 @@ Everything passed between layers uses these simple objects:
 | **SignalHead** | `lat, lon` (one traffic-light head) | `adapters/datamall.js` (from the TrafficLight map layer) |
 | **Junction** | `lat, lon, heads` (signal heads grouped within 40 m) | `core/junctions.js` |
 | **Place** | `name, address, lat, lon` | `adapters/nominatim.js` |
-| **Route** | `coords [[lon,lat]…], dist [m per piece], dur [s per piece]` | `adapters/osrm.js` |
+| **Route** | `coords [[lon,lat]…], dist [m per piece], dur [s per piece]` (`dur` = normal-traffic time) | `adapters/osrm.js`, or `adapters/astar.js` |
 | **ScoredRoute** | Route + `segTimes` (driving only, no light stops), `segBands, signals [{segIndex, alongM, axis, plan, expectedWaitS, liveSpeed, …}], hits, summary {lengthM, freeFlowS, withTrafficS, signalCount, signalWaitS, hazardDelayS, totalS}` | `core/scoring.js` |
 | **SignalPlan** | `cycleS, greenS, amberS, offsetS, axes` (a simulated light timetable) | `core/signalPlan.js` |
 
@@ -90,7 +92,7 @@ Everything passed between layers uses these simple objects:
 1. You pick A and B. `public/js/main.js` calls `api.routes(A, B)` → `POST /api/routes`.
 2. `server/http/api.js` checks both points are in Singapore, then gets the current traffic from `trafficService` (speed lookup grid + incidents + floods) and the reports from `reportStore`, and turns them into one hazard list (`core/hazards.js`).
 3. `core/planner.js → planRoutes`:
-   - asks the routing engine (`adapters/osrm.js`) for up to 3 alternatives. OSRM's answers never change (normal-traffic weights), so the adapter **remembers** them for an hour: re-planning the same trip when traffic refreshes sends no request.
+   - asks the routing engine for up to 3 alternatives: `adapters/osrm.js` by default, or our own `adapters/astar.js` with `ROUTING_ENGINE=astar` (section 7). OSRM's answers never change (normal-traffic weights), so the OSRM adapter **remembers** them for an hour: re-planning the same trip when traffic refreshes sends no request. Our own engine searches with live speeds, so it searches again (~0.2 s of CPU).
    - scores each one (`core/scoring.js`): every ~20 m piece is matched to an LTA link going the same direction (`core/speedIndex.js`); slow traffic makes the piece slower, and hazards the route runs into add minutes
      - **no double counting:** a slow-traffic hazard (accident, breakdown, faulty light) adds only the part of its estimated delay that LTA's live speed does *not* already show on the 1 km before it. "Avoid" hazards (floods, road blocks, closures) always count in full.
      - **reported jams are slow stretches**, not a fixed penalty (see "Jams" below).
@@ -140,7 +142,7 @@ Everything passed between layers uses these simple objects:
   - Any that hit another closure get steered around that one too: up to 3 steps deep, at most 8 requests.
   - The first open route wins. Both sides are asked at the same time, and the whole search shares the 8 s budget for optional requests.
 - **No open route found:** if no open route is found, the app says so, both when planning and while driving, and the car waits at the closure.
-  - It's "we couldn't find one", not a proof, and the wording says so. If some of the search could not be done (the routing server failed or was too slow), the message says that too, instead of pretending the roads are all closed. With our own road graph and A*, closed roads would simply be removed, and "no way" would be certain.
+  - It's "we couldn't find one", not a proof, and the wording says so. If some of the search could not be done (the routing server failed or was too slow), the message says that too, instead of pretending the roads are all closed. Our own A* engine (section 7) could simply remove closed roads from its graph, which would make "no way" certain; that is not built yet.
 - **Lifting a closure:** click a ⛔ and choose **Lift this closure** (`DELETE /api/reports?id=…`). The trip is re-planned, or a waiting car rechecks at once and drives on if the road is open.
 - **Where the car stops:** where the route *enters* the closure's 40 m circle, worked out exactly, even in the middle of a long piece of road (OSRM pieces on straight roads can be hundreds of metres).
 - **Starting inside a hazard's circle** (a car right next to a closure, or already in a jam): the route may drive **away** from it freely, but if it heads further **in** (≥ 10 m closer to the centre than the start), the closure blocks it right there, so the car stays put. Leaving the circle and coming back later counts as running into it.
@@ -229,7 +231,7 @@ These choices come straight from the two LTA guides and from the live data we pu
 
 Two parts work together:
 
-1. **Path finding: OSRM.** OSRM does not use plain A*. It uses one of two Dijkstra-based methods with heavy pre-processing: **Contraction Hierarchies** (CH) or **Multi-Level Dijkstra** (MLD). The pre-processing makes each query take milliseconds, even for a whole continent. Which of the two the public demo server runs isn't documented. The catch: **OSRM's road weights are normal-traffic speeds**, fixed during pre-processing. It does not know about today's jam.
+1. **Path finding: OSRM (default).** OSRM does not use plain A*. It uses one of two Dijkstra-based methods with heavy pre-processing: **Contraction Hierarchies** (CH) or **Multi-Level Dijkstra** (MLD). The pre-processing makes each query take milliseconds, even for a whole continent. Which of the two the public demo server runs isn't documented. The catch: **OSRM's road weights are normal-traffic speeds**, fixed during pre-processing. It does not know about today's jam.
 2. **Live traffic: our Brain (`core/planner.js`).**
    - **Generate:** take OSRM's 1–4 candidate routes.
    - **Re-score:** time every ~20 m piece with live LTA speeds, then add hazard delays.
@@ -239,10 +241,26 @@ Two parts work together:
 
 | Option | How | Trade-off |
 |---|---|---|
-| **A. Our own road graph + A\*** | Download Singapore's roads from OpenStreetMap, build a graph in the server, and run A* with **live speeds as edge weights**. The heuristic is straight-line distance ÷ top speed. | Live traffic shapes the search itself. Singapore is small enough for fast queries. But we must handle turn restrictions and one-ways ourselves, and match LTA links to graph edges. |
+| **A. Our own road graph + A\*** (**built**: `ROUTING_ENGINE=astar`) | Singapore's roads from OpenStreetMap, built once into a graph file (`npm run build-graph`). The server runs A* with **live speeds as road times**. The estimate of time left is straight-line distance ÷ top speed. | Live traffic shapes the search itself, with no outside service and no 1-request-per-second rule. We handle one-ways, turn restrictions and matching LTA links to roads ourselves. It costs our own CPU and memory. |
 | **B. Self-hosted OSRM with MLD** | Run OSRM yourself and feed it LTA speeds every 5 min (`osrm-customize` with a segment-speed file). MLD is designed for quick weight updates. | Battle-tested routing, but needs Docker and the same LTA-to-OSM matching. |
 
-Either one would be a new adapter. The Brain's scoring and the rest of the app stay the same.
+Either one is a new adapter with the same `route(points, options)`; the Brain's planner and scoring stay the same, and judge both engines' routes the same way.
+
+### Option A in detail (`ROUTING_ENGINE=astar`)
+| Part | File | What it does |
+|---|---|---|
+| Map file reader | `lib/osmPbf.js` | Reads OpenStreetMap's `.osm.pbf` extract format (protocol buffers + zlib; no packages) |
+| Building the graph | `scripts/build-road-graph.js` → `core/roadGraph.js` | Car roads and their directions. Normal speed = 80% of the limit. Junctions become nodes; the road between two junctions is one piece with its full shape. Traffic lights are counted, bollards block. Turn restrictions become **banned moves**. Roads are cut at the Malaysian border, and only the main network is kept. Private roads are kept but cost 10 min to drive onto (only for reaching a place on them). Saved as typed arrays, gzipped: `data/sg-road-graph.bin.gz`, 5.4 MB. |
+| Live road times | `core/liveWeights.js` | Once: every main-road stretch, each way, is matched to the LTA link under it. This is the same rule as `speedIndex.find`, checked in 25 m slices, and remembered by LTA link ID. Each speed-band download: road time = normal time made slower where LTA says so, plus 15 s per traffic light only where there is no live speed. About 20 ms. |
+| The search | `core/astar.js` | A* over **directed edges** (a road driven one way), so banned turns, U-turns (dead ends only) and turn costs are exact. Right turns cost more: we drive on the left. Each move's cost is worked out once at start. Points snap to the nearest road (2 km max). Alternatives use the **penalty method** (re-search with the found route's roads made 1.5× slower). Via points: each leg sets off the way the last arrived. |
+| The adapter | `adapters/astar.js` | The same interface and route shape as `osrm.js`. It asks for the current speed lookup on each request; matching runs in small background steps, with normal speeds until it is done. |
+
+**Measured** (details in [ROUTING-ENGINES.md](ROUTING-ENGINES.md)). On 34 trips with a saved weekday-afternoon traffic picture, judged by the app's own scoring:
+- **Ordinary traffic:** about level with OSRM: mean 25.6 vs 26.1 min. 6 trips were over a minute faster (up to 10 min), 6 over a minute slower (up to 2.2 min).
+- **Simulated PIE jam:** mean 26.1 vs 33.3 min, up to 92 min faster.
+- **Cost:** +49 MB memory, ~0.2 s CPU per plan on a PC (probably ~2 s on Render's free 0.1 CPU), 0.8–2 s one-off CPU to match LTA links.
+
+OSRM stays the default until A* has been used for a while.
 
 ---
 
@@ -251,9 +269,10 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 | Future feature | What to add or change | What stays the same |
 |---|---|---|
 | **Phone app with the OBU SDK** | A new Android/iOS app (Kotlin/Swift, LTA's sample apps are on GitHub) that calls `/api/routes` + `/api/reroute` with real GPS, and posts OBU traffic messages as hazards | All of the server |
-| Routing with live traffic inside the search (A\*) | Option A or B in section 7, as a new adapter | Scoring, planner, Screen |
+| Routing with live traffic inside the search (A\*) | **Done** (option A, `ROUTING_ENGINE=astar`); option B is the alternative | Scoring, planner, Screen |
+| Closed roads removed from the search | `adapters/astar.js` takes the closures and gives their roads Infinity time | Scoring, Screen |
 | OneMap place search (official SG addresses) | A `onemap.js` adapter with the same `search(query)`, plus the account token in `.env` | Everything else |
-| Your own routing server (no rate limits) | Run OSRM with Singapore OpenStreetMap data, set `ROUTING_URL` in `.env` | Everything else |
+| Your own routing server (no rate limits) | Run OSRM with Singapore OpenStreetMap data, set `ROUTING_URL` in `.env`, or use our own A* (`ROUTING_ENGINE=astar`) | Everything else |
 | A different routing engine (Valhalla, GraphHopper) | A new file in `adapters/` with the same `route(points, options)` function | Brain, Services, Screen |
 | ERP cost in route choice | An adapter that reads the ERP static dataset, plus a cost in `scoring.js` | Screen, HTTP |
 | More DataMall feeds (road works, faulty traffic lights, VMS) | Converter in `datamall.js`, new source in `hazards.js`, a delay in `settings.js` | Planner, Screen |
@@ -264,7 +283,11 @@ Either one would be a new adapter. The Brain's scoring and the rest of the app s
 
 ## 9. Known limits (honest list)
 
-- **OSRM picks candidate routes using normal-traffic speeds.** Live traffic only re-ranks them (section 7).
+- **OSRM (the default) picks candidate routes using normal-traffic speeds.** Live traffic only re-ranks them (section 7). With `ROUTING_ENGINE=astar` live speeds shape the search, but:
+  - the search counts traffic lights from OpenStreetMap tags (15 s each), while the scoring that judges routes uses LTA's light junctions, so the two sometimes disagree (OSRM's pick scored up to 2.2 min better on some trips);
+  - it costs our own CPU: ~0.2 s per plan on a PC, probably ~2 s on Render's free plan, and visitors share it;
+  - its map is only as new as the last `npm run build-graph`. Points more than 2 km from a road get no route. Turn restrictions "via a road" (8,693 in Singapore) are not used yet;
+  - 23% of LTA's trusted links match no road in the graph, so those stretches are searched with normal speeds.
 - **The OSRM demo server is for testing only.** It is run by FOSSGIS volunteers (routing.openstreetmap.de), and its rules are: say which app you are (a real User-Agent), at most **one request per second**, show the map attribution with a "fix the map" link. The adapter follows all three: requests take turns at least 1 s apart (across all visitors; a queue longer than 10 s is refused with a "busy" message), every request carries `RerouteSG/1.0 (+contact or the app's web address)`, and the page footer has the links. It can still refuse us, for example when a cloud host's shared address has been blocked because of other apps. When a request fails, the error (and the server log) gives the real reason (`ECONNREFUSED`, `ENOTFOUND`, …). Use your own routing server for anything serious.
 - **Traffic-light phases are simulated**, not real: the countdowns show a realistic timetable, not what the real light is doing. A route through a junction on a non-expressway flyover may count a light it doesn't actually stop at.
 - **Nominatim's free service allows about 1 search per second**, and its coverage of building names is less complete than OneMap's.

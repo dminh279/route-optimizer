@@ -19,6 +19,7 @@ export function buildSpeedIndex(links) {
 
   return {
     size: grid.size,
+    links: trusted, // the trusted links themselves (our own routing engine reads their speeds: liveWeights.js)
 
     /**
      * The LTA link matching the route piece (lat1,lon1)→(lat2,lon2): close to it
