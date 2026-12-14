@@ -26,6 +26,13 @@ Do either one:
 
 Without a key the app runs on a few demo items marked "(demo)".
 
+### Our own routing engine (optional)
+By default, routes come from the free public OSRM server, which only knows normal-traffic speeds and allows one request per second. The app can instead find routes **itself**: A* on Singapore's road graph, with **LTA's live speeds** shaping the search.
+```powershell
+npm run build-graph
+```
+This downloads Singapore's OpenStreetMap roads once (~38 MB, into `data/osm/`) and writes `data/sg-road-graph.bin.gz` (~5 MB, ~15 s). Then add `ROUTING_ENGINE=astar` to `.env` and restart. The terminal says **"Routing engine: A* on our own road graph (live speeds)"**. How it works and how it compares with OSRM, with measurements: **[docs/ROUTING-ENGINES.md](docs/ROUTING-ENGINES.md)**. To get newer roads later: `npm run build-graph -- --download`.
+
 ---
 
 ## Test it
@@ -34,7 +41,7 @@ Without a key the app runs on a few demo items marked "(demo)".
 ```powershell
 npm test
 ```
-118 tests check, among other things:
+143 tests check, among other things:
 - slow traffic makes a route slower
 - a jam on the other side of the road is ignored
 - small roads are not trusted
@@ -62,6 +69,10 @@ npm test
 - driving physics: speed builds up gradually on straights, the car slows before sharp corners, never exceeds the top speed or traffic speed, and eases to a new top speed
 - bad input is rejected, and `.env` can't be downloaded
 - hosted mode: the key can't be changed, changes are only accepted from the app's own address, each visitor's reports are private, and request limits work per visitor and overall
+- our own routing engine (`ROUTING_ENGINE=astar`):
+  - **the road graph:** only roads a car may use; one-ways, roundabouts and expressways are driven one way; speed is 80% of the limit (small roads never faster than their type); bollards block; private roads are kept but marked; roads are cut at the border; only the main network is kept; turn restrictions become banned moves; the graph file packs and unpacks exactly; `.osm.pbf` map files are read correctly (big ids, both node formats)
+  - **the search:** answers in the same route shape as OSRM; points snap onto the nearest road; one-ways and banned turns ("no left turn", "only straight on") are respected; U-turns only at dead ends; private roads only to reach a place on them; via points are passed in order; alternatives are all different
+  - **live speeds:** a jammed road is avoided, a jam on the other side of the road is not; never faster than normal; light waits only where there is no live speed; the engine follows each traffic refresh, keeps routing when traffic fails, and works with the planner like OSRM
 
 ### Try it by hand (about 10 minutes)
 1. `npm start`. The terminal should say **"Using LIVE LTA DataMall data"** and **"Traffic loaded: …143,000 road links…"**.
@@ -114,6 +125,10 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 | 8 | `shared/geo.js` (+ `server/core/geo.js`) | Distance and direction maths, used by server AND browser |
 | 9 | `server/adapters/datamall.js` | Talks to LTA DataMall and converts its records |
 | 10 | `server/adapters/osrm.js` | Talks to the routing engine (and remembers its answers) |
+| 10b | `server/adapters/astar.js` | Our own routing engine (`ROUTING_ENGINE=astar`), same interface as `osrm.js` |
+| 10c | `server/core/astar.js`, `roadGraph.js`, `liveWeights.js` | The A* search; building the road graph from OpenStreetMap; LTA live speeds on its roads |
+| 10d | `server/lib/osmPbf.js`, `scripts/build-road-graph.js` | Reading OpenStreetMap map files; building `data/sg-road-graph.bin.gz` |
+| 10e | `scripts/compare-engines.js`, `docs/ROUTING-ENGINES.md` | Comparing the two engines on the same trips, and the results |
 | 11 | `server/adapters/demoData.js` | Pretend data when there's no key |
 | 11b | `server/adapters/nominatim.js` | Place search by name or postal code (OpenStreetMap) |
 | 12 | `server/services/trafficService.js` | Keeps traffic fresh, picks roads to draw |
@@ -137,6 +152,8 @@ Every file starts with an **"IN PLAIN ENGLISH"** box explaining what it does. Lo
 DATAMALL_ACCOUNT_KEY=...     your LTA DataMall AccountKey
 PORT=3000                    optional: another port
 ROUTING_URL=https://...      optional: your own OSRM server
+ROUTING_ENGINE=astar         optional: our own routing engine (run `npm run build-graph` first; default: osrm)
+ROAD_GRAPH_FILE=...          optional: another road graph file (default data/sg-road-graph.bin.gz)
 HOSTED=true                  optional: hosted mode (automatic on Render), see below
 PUBLIC_URL=https://...       hosted: the app's address, if you give it your own domain
 CONTACT_EMAIL=...            hosted: your contact, sent with routing and place searches (the free OpenStreetMap services ask for one)
@@ -155,6 +172,8 @@ The repo already contains `render.yaml`, which tells Render how to run the app (
 
 On Render the app runs in **hosted mode**: the key box is hidden, each visitor's reports are private to their browser, and each visitor gets a fair share of requests. On the free plan it sleeps after 15 minutes without visitors; the first visit after that takes about a minute, plus the traffic load.
 
+**Our own routing engine online:** commit `data/sg-road-graph.bin.gz` (Render builds from the repository) and add `ROUTING_ENGINE=astar` on the **Environment** page. It needs ~50 MB more memory and ~0.2 s of CPU per trip planned on a PC, so probably ~2 s on the free plan (see docs/ROUTING-ENGINES.md).
+
 **Free plan speed:** it gets 0.1 of a CPU. Loading all traffic takes ~2 s of CPU time on a normal PC (measured), so on the free plan expect the first load to take ~20–30 s, and the app to feel slow for several seconds every 5 minutes while speed bands refresh. Fine for a demo; a paid plan with more CPU removes the pauses. It uses ~250–310 MB of the free plan's 512 MB memory.
 
 ## Troubleshooting
@@ -164,6 +183,7 @@ On Render the app runs in **hosted mode**: the key box is hidden, each visitor's
 | `Port 3000 is already in use` | Another copy is running. Close it, or set `PORT=3001` in `.env`. |
 | `DataMall … HTTP 401` | The key is wrong or not active yet. |
 | "Routing engine not reachable (fetch failed: …)" | The free public routing server did not answer. The word after `fetch failed:` says why: `ECONNREFUSED` / `ECONNRESET` = it refused us (it is down, or it has blocked this address: cloud hosts like Render share addresses with many other apps), `ENOTFOUND` = no internet, "no answer in time" = overloaded. On Render the reason is also in the **Logs** page. Wait and try again; if it keeps refusing only online, use your own routing server (`ROUTING_URL`). |
+| `ROUTING_ENGINE=astar, but: Road graph file not found … Using OSRM instead.` | Build it: `npm run build-graph`, then restart. (Online: commit `data/sg-road-graph.bin.gz`.) |
 | "Routing engine busy …" or `HTTP 429` from the routing engine | The free routing server allows one request per second, and the app keeps to that by queueing. Wait a few seconds. |
 | "No open route found … part of the search could not be done" | The routing server did not answer every detour request in time (8 s budget). Try again: answers it did give are remembered, so the retry is quicker. |
 | `Search failed: … HTTP 429` | Too many searches. Wait a little; Nominatim allows about 1 per second. |

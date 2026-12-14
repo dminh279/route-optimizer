@@ -11,6 +11,10 @@
      DATAMALL_ACCOUNT_KEY=...     your LTA DataMall AccountKey (no key → demo data)
      PORT=3000                    the port the web page is served on
      ROUTING_URL=https://...      your own OSRM server instead of the public demo one
+     ROUTING_ENGINE=astar         use our OWN routing engine (A* on Singapore's road graph with
+                                  live LTA speeds, adapters/astar.js) instead of OSRM. Needs the
+                                  road graph file: npm run build-graph. Default: osrm.
+     ROAD_GRAPH_FILE=...          another road graph file (default data/sg-road-graph.bin.gz)
 
    HOSTED MODE (putting the app online, e.g. on Render). Turned on by
    HOSTED=true, and automatically on Render (which always sets RENDER=true).
@@ -52,6 +56,8 @@ export function loadConfig(envFile = ENV_FILE) {
     contactEmail: (env.CONTACT_EMAIL || '').trim(),
     datamallKey: cleanKey(env.DATAMALL_ACCOUNT_KEY),
     routingUrl: (env.ROUTING_URL || 'https://router.project-osrm.org').replace(/\/+$/, ''),
+    routingEngine: (env.ROUTING_ENGINE || '').trim().toLowerCase() === 'astar' ? 'astar' : 'osrm',
+    roadGraphFile: env.ROAD_GRAPH_FILE || path.join(ROOT, 'data', 'sg-road-graph.bin.gz'),
     publicDir: path.join(ROOT, 'public'),
     envFile,
   };
